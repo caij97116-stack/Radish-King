@@ -1,5 +1,5 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.2.0
+ * 读者反响 · SillyTavern 扩展  v2.3.0
  *
  * 是什么：
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
@@ -17,6 +17,9 @@
  *     + X 时间线视图（推文 / 转发 / 回复 / 海外粉）+ 同步译文 zh 与「译」按钮
  *     + 跨平台链接（refs → 可点击链接，默认关，开启后点击跳转并高亮）+ 生图调用（/images/generations）
  *     与缓存（图片存进章节数据，灯箱查看，已缓存不重复请求）。
+ *   v2.3.0（第 7 批）：AO3（英文同人档案馆：rating / warnings / category / tags / summary / 正文片段 /
+ *     kudos·bookmarks·hits，带 zh 中文译文）+ Pixiv（插画 / 漫画 / 小说：日语标题·说明·片段 / tags /
+ *     bookmarks·likes·views / illust 配图，带 zh 中文译文）；跨平台 refs 支持 ao3 / pixiv。
  *     平台注册表见 PLATFORMS；默认只启用「萝卜王」，其他平台（LOFTER / AO3 / Pixiv / X）
  *     在「设置 → 平台管理」里按需开启。跨平台链接默认关闭，必须在平台管理页手动开启。
  *
@@ -31,7 +34,7 @@
 
 import { promptLexicon } from './lexicon.js';
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';        // v2.0.0 的聊天数据键（只读兼容 / 迁移来源）
 const CHAT_KEY_V2 = 'radish_hub';          // v2.1.2 起的新键：萝卜王数据模型 v2
@@ -163,13 +166,13 @@ const PLATFORMS = [
     tokenHint: '约 1~2k tokens/话（含译文）',
   },
   {
-    id: 'ao3', name: 'AO3', color: '#990000', defaultEnabled: false, status: 'soon',
+    id: 'ao3', name: 'AO3', color: '#990000', defaultEnabled: false, status: 'ready',
     intro: '同人小说档案馆：标签体系、kudos',
     langNote: 'English 为主，同步生成中文译文',
     tokenHint: '约 1.5~2.5k tokens/话（含译文）',
   },
   {
-    id: 'pixiv', name: 'Pixiv', color: '#0096fa', defaultEnabled: false, status: 'soon',
+    id: 'pixiv', name: 'Pixiv', color: '#0096fa', defaultEnabled: false, status: 'ready',
     intro: '插画 / 漫画 / 小说投稿站',
     langNote: '日本語为主，同步生成中文译文',
     tokenHint: '约 1.5~2.5k tokens/话（含译文）',
@@ -773,25 +776,53 @@ function buildPrompt(o) {
 
   const hasLofter = !!(o.platforms && o.platforms.lofter);
   const hasX = !!(o.platforms && o.platforms.x);
-  const extraSchema = [];
+  const hasAo3 = !!(o.platforms && o.platforms.ao3);
+  const hasPixiv = !!(o.platforms && o.platforms.pixiv);
+  const extraBlocks = [];
   if (hasLofter) {
-    extraSchema.push(
+    extraBlocks.push([
       '  "lofter": {',
       '    "posts": [',
       '      { "type": "text", "title": "同人文 / 同人图标题", "body": "同人文片段（≤300字）或图说明", "author": "LOFTER ID", "tags": ["#CP名#", "#作品名#"], "likes": 128, "imagePrompt": "", "comments": [ { "author": "ID", "body": "评论", "likes": 3 } ] }',
       '    ]',
-      '  }' + (hasX ? ',' : '')
-    );
+      '  }',
+    ]);
   }
   if (hasX) {
-    extraSchema.push(
+    extraBlocks.push([
       '  "x": {',
       '    "tweets": [',
       '      { "author": "显示名", "handle": "@handle", "body": "推文正文（≤140字）", "zh": "非中文内容的中文译文（中文原文留空）", "likes": 128, "retweets": 12, "replies": [ { "author": "@someone", "body": "回复", "zh": "", "likes": 2 } ], "refs": [ { "platform": "lofter", "title": "对应的 LOFTER 作品标题" } ], "imagePrompt": "" }',
       '    ]',
-      '  }'
-    );
+      '  }',
+    ]);
   }
+  if (hasAo3) {
+    extraBlocks.push([
+      '  "ao3": {',
+      '    "works": [',
+      '      { "title": "English Work Title", "author": "AuthorName", "category": "M/M | F/F | F/M | Gen", "rating": "General | Teen And Up | Mature | Explicit", "warnings": ["No Archive Warnings Apply"], "tags": ["Fluff", "Alternate Universe"], "summary": "English summary (≤200 chars)", "body": "English excerpt (≤200 words)", "zh": "中文译文（标题 / 摘要 / 片段，分行）", "kudos": 320, "bookmarks": 45, "hits": 5200, "comments": [ { "author": "Reader", "body": "comment", "zh": "" } ], "refs": [] }',
+      '    ]',
+      '  }',
+    ]);
+  }
+  if (hasPixiv) {
+    extraBlocks.push([
+      '  "pixiv": {',
+      '    "works": [',
+      '      { "title": "日本語タイトル", "author": "投稿者", "type": "illust | manga | novel", "tags": ["オリジナル", "漫画"], "caption": "日本語の説明文", "body": "漫画 / 小説の抜粋（日本語，≤200字）", "zh": "中文译文（标题 / 说明 / 片段，分行）", "bookmarks": 1200, "likes": 3400, "views": 18000, "imagePrompt": "1girl, ...（illust 时填）", "comments": [ { "author": "ID", "body": "コメント", "zh": "" } ], "refs": [] }',
+      '    ]',
+      '  }',
+    ]);
+  }
+  const extraSchema = [];
+  extraBlocks.forEach((blk, i) => {
+    blk.forEach((ln, j) => {
+      let line = ln;
+      if (j === blk.length - 1 && i < extraBlocks.length - 1) line += ',';
+      extraSchema.push(line);
+    });
+  });
   const schema = [
     '{',
     '  "title": "本' + unit + '标题（4~12字）",',
@@ -883,6 +914,27 @@ function buildPrompt(o) {
       '· X 语气更短更碎片：一句话、玩梗、转发体、英文缩写（LMAO、fr、ngl），不要长评。'
     );
   }
+  if (hasAo3) {
+    lines.push(
+      '',
+      '【AO3 · 英文同人档案馆】',
+      '· 生成 ao3.works 2~4 篇：标题、作者名、summary、正文片段、tags 全部用英文；rating 从 General / Teen And Up / Mature / Explicit 里选，warnings 用 AO3 常见警告（No Archive Warnings Apply / Creator Chose Not To Use Archive Warnings / Graphic Depictions Of Violence / Major Character Death），category 用 M/M / F/F / F/M / Gen。',
+      '· 至少 1 篇是 Fluff / Hurt/Comfort / Fix-It 之类的同人，1 篇可以是 Alternate Universe 或 Canon Divergence；只基于已公开剧情，不能写未揭晓的设定。',
+      '· 每篇必须给 zh：把标题、summary、正文片段翻译成中文（用换行分隔，格式「标题：…\n摘要：…\n片段：…」）。comments 1~3 条，英文评论 zh 也给中文译文（中文评论 zh 留空）。',
+      '· 数据：kudos（几十到几千）、bookmarks、hits（比 kudos 高一个数量级）。',
+      '· 可带 refs 引用本话 LOFTER / X / Pixiv 的内容标题，没有就留空数组。'
+    );
+  }
+  if (hasPixiv) {
+    lines.push(
+      '',
+      '【Pixiv · 插画 / 漫画 / 小说投稿站】',
+      '· 生成 pixiv.works 2~4 篇：title、caption、tags、comments 用日语，type 从 illust / manga / novel 里选；至少 1 篇 illust（填 imagePrompt：英文画面标签：人物、服装、动作、场景、光线，不要写真实画师 / 真实作品名）。',
+      '· 每篇必须给 zh：把标题、说明、片段翻译成中文（用换行分隔，格式「标题：…\n说明：…\n片段：…」）。日语评论 zh 也给中文译文（中文评论 zh 留空）。',
+      '· 数据：bookmarks、likes、views（views 最高，bookmarks 最低）。',
+      '· 只基于已公开剧情，不能写未揭晓的设定；可带 refs 引用本话 LOFTER / X / AO3 的内容标题，没有就留空数组。'
+    );
+  }
   lines.push(
     '',
     '【生成要求】',
@@ -903,7 +955,7 @@ function buildPrompt(o) {
     '6. 内容必须紧扣本' + unit + '剧情与角色；不要编造本作没有的设定；不要出现真实作品名（玩梗最多 1 处）。',
     '7. 不要重复往期的帖子标题与 ID。',
     o.needRivals ? '8. 同时给出 rivals：5~9 部同平台其它作品的虚构信息（作品名、类型、作者笔名、本期王冠值 crownPoints 1~100），用来填满王冠战榜单；不要用真实作品名。' : '',
-    extraSchema.length ? '9. 跨平台引用：如果论坛帖 / 推文里提到「有太太画了同人图 / 写了同人文 / 推上有人发了」，给对应帖子加 refs: [{ "platform": "lofter" 或 "x", "title": "对应内容标题" }]（title 与 lofter / x 里的标题一致）；没有就省略 refs。' : '',
+    extraSchema.length ? '9. 跨平台引用：如果论坛帖 / 推文里提到「有太太画了同人图 / 写了同人文 / 推上有人发了 / AO3 上有文 / Pixiv 上有图」，给对应帖子加 refs: [{ "platform": "lofter" / "x" / "ao3" / "pixiv", "title": "对应内容标题" }]（title 与对应平台里的标题一致）；没有就省略 refs。' : '',
     '',
     '【活人感规则 · 尽量做到】',
     '· 长度分布：≥40% 的帖子正文 ≤25 字；约 30% 是 26~80 字；约 20% 是 81~200 字；最多 2 条长帖（200~400 字，只给考据党/长评）。回复大多 ≤20 字。',
@@ -1188,6 +1240,89 @@ function normalizeX(raw, no) {
   return { tweets: arr(list).map((t, i) => normalizeTweet(t, i, no)).filter(Boolean).slice(0, 12) };
 }
 
+function normalizeRefList(raw) {
+  return arr(raw).map(r => {
+    if (typeof r === 'string') return { platform: '', title: r.slice(0, 60) };
+    if (!r || typeof r !== 'object') return null;
+    const title = str(r.title || r.name, '');
+    if (!title) return null;
+    return { platform: str(r.platform, '').toLowerCase(), title: title.slice(0, 60) };
+  }).filter(Boolean).slice(0, 3);
+}
+
+function normalizeZhComments(raw, max) {
+  return arr(raw).map((c, j) => {
+    if (!c || typeof c !== 'object') return null;
+    const body = str(c.body || c.text, '');
+    if (!body) return null;
+    return { author: str(c.author || c.name || c.user, 'guest' + (j + 1)), body: body.slice(0, 200), zh: str(c.zh, ''), likes: Math.max(0, Math.round(num(c.likes, 0))) };
+  }).filter(Boolean).slice(0, max || 4);
+}
+
+function normalizeAo3Work(w, i, no) {
+  if (!w || typeof w !== 'object') return null;
+  const title = str(w.title || w.name, '');
+  const summary = str(w.summary || w.desc, '');
+  const body = str(w.body || w.excerpt || w.text, '');
+  if (!title && !summary && !body) return null;
+  return {
+    id: 'ao3_c' + no + '_' + (i + 1),
+    title: title || 'Untitled',
+    author: str(w.author, 'Anonymous'),
+    category: str(w.category, ''),
+    rating: str(w.rating, 'General'),
+    warnings: arr(w.warnings).map(x => str(x, '')).filter(Boolean).slice(0, 4),
+    tags: arr(w.tags).map(x => str(x, '').replace(/^#+|#+$/g, '')).filter(Boolean).slice(0, 8),
+    summary: summary.slice(0, 400),
+    body: body.length > 1200 ? body.slice(0, 1200) + '…' : body,
+    zh: str(w.zh, ''),
+    kudos: Math.max(0, Math.round(num(w.kudos || w.likes, randInt(20, 1500)))),
+    bookmarks: Math.max(0, Math.round(num(w.bookmarks, randInt(5, 400)))),
+    hits: Math.max(0, Math.round(num(w.hits || w.views, randInt(500, 20000)))),
+    comments: normalizeZhComments(w.comments, 3),
+    refs: normalizeRefList(w.refs),
+  };
+}
+
+function normalizeAo3(raw, no) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const list = Array.isArray(src) ? src : src.works;
+  return { works: arr(list).map((w, i) => normalizeAo3Work(w, i, no)).filter(Boolean).slice(0, 5) };
+}
+
+function normalizePixivWork(w, i, no) {
+  if (!w || typeof w !== 'object') return null;
+  const title = str(w.title || w.name, '');
+  const caption = str(w.caption || w.desc || w.summary, '');
+  const body = str(w.body || w.excerpt || w.text, '');
+  if (!title && !caption && !body) return null;
+  const imagePrompt = str(w.imagePrompt || w.image_prompt, '');
+  let type = str(w.type, '').toLowerCase();
+  if (type !== 'manga' && type !== 'novel' && type !== 'illust') type = imagePrompt ? 'illust' : 'illust';
+  return {
+    id: 'pixiv_c' + no + '_' + (i + 1),
+    title: title || '無題',
+    author: str(w.author, '名無し'),
+    type: type,
+    tags: arr(w.tags).map(x => str(x, '').replace(/^#+|#+$/g, '')).filter(Boolean).slice(0, 8),
+    caption: caption.slice(0, 400),
+    body: body.length > 1200 ? body.slice(0, 1200) + '…' : body,
+    zh: str(w.zh, ''),
+    bookmarks: Math.max(0, Math.round(num(w.bookmarks, randInt(10, 2000)))),
+    likes: Math.max(0, Math.round(num(w.likes, randInt(20, 5000)))),
+    views: Math.max(0, Math.round(num(w.views, randInt(500, 30000)))),
+    imagePrompt: imagePrompt,
+    comments: normalizeZhComments(w.comments, 4),
+    refs: normalizeRefList(w.refs),
+  };
+}
+
+function normalizePixiv(raw, no) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const list = Array.isArray(src) ? src : src.works;
+  return { works: arr(list).map((w, i) => normalizePixivWork(w, i, no)).filter(Boolean).slice(0, 5) };
+}
+
 function normalizeChapter(data, no, opt) {
   let src = (data && typeof data === 'object') ? data : {};
   if (src.chapter && typeof src.chapter === 'object') {
@@ -1211,6 +1346,8 @@ function normalizeChapter(data, no, opt) {
   const platforms = { radish: { posts: posts } };
   if (plats.lofter) platforms.lofter = normalizeLofter(src.lofter, no);
   if (plats.x) platforms.x = normalizeX(src.x, no);
+  if (plats.ao3) platforms.ao3 = normalizeAo3(src.ao3, no);
+  if (plats.pixiv) platforms.pixiv = normalizePixiv(src.pixiv, no);
 
   return {
     no: no,
@@ -1469,7 +1606,7 @@ async function runUpdate(opt) {
       .map(c => '第' + c.no + '话《' + c.title + '》');
 
     const lx = lxOf(st);
-    const plats = { lofter: !!settings.platforms.lofter, x: !!settings.platforms.x };
+    const plats = { lofter: !!settings.platforms.lofter, x: !!settings.platforms.x, ao3: !!settings.platforms.ao3, pixiv: !!settings.platforms.pixiv };
     const digest = castDigest(st, 'radish');
     const needRivals = !arr(st.rivals).length;
     let lexicon = '';
@@ -2384,6 +2521,8 @@ function chapterPlatformItems(c, pf) {
   if (pf === 'radish') return radishPosts(c);
   if (pf === 'lofter') return arr(c.platforms.lofter && c.platforms.lofter.posts);
   if (pf === 'x') return arr(c.platforms.x && c.platforms.x.tweets);
+  if (pf === 'ao3') return arr(c.platforms.ao3 && c.platforms.ao3.works);
+  if (pf === 'pixiv') return arr(c.platforms.pixiv && c.platforms.pixiv.works);
   return [];
 }
 
@@ -2398,6 +2537,8 @@ function viewCommunity(st) {
   html += '</div>';
   if (ui.communityPf === 'lofter') html += viewLofter(st);
   else if (ui.communityPf === 'x') html += viewX(st);
+  else if (ui.communityPf === 'ao3') html += viewAo3(st);
+  else if (ui.communityPf === 'pixiv') html += viewPixiv(st);
   else html += viewRadish(st);
   return html;
 }
@@ -2423,7 +2564,7 @@ function resolveRefs(c, item) {
     const pf = str(r && r.platform, '').toLowerCase();
     const title = str(r && r.title, '');
     if (!title) return;
-    const cands = pf ? [pf] : ['radish', 'lofter', 'x'];
+    const cands = pf ? [pf] : ['radish', 'lofter', 'x', 'ao3', 'pixiv'];
     for (let k = 0; k < cands.length; k++) {
       const p = cands[k];
       if (!platformEnabled(p)) continue;
@@ -2599,6 +2740,79 @@ function viewX(st) {
       html += '  <details class="jr-replies"><summary>查看 ' + t.replies.length + ' 条回复</summary>';
       t.replies.forEach((r, j) => {
         html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(r.author) + '</span><span class="jr-reply-body">' + escBr(r.body) + '</span><span class="jr-reply-like">❤ ' + fmtLikes(r.likes) + '</span>' + zhHTML(r, 'x:' + t.id + ':r' + j) + '</div>';
+      });
+      html += '  </details>';
+    }
+    html += '</article>';
+  });
+  return html;
+}
+
+// ---------- AO3 视图 ----------
+function viewAo3(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const lx = lxOf(st);
+  const data = c.platforms && c.platforms.ao3;
+  const works = arr(data && data.works);
+  let html = '<div class="jr-forum-head"><b style="color:#990000">AO3</b><span class="jr-dim">Archive of Our Own · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 AO3 内容：需要在平台管理页启用 AO3 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
+  if (!works.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' AO3 上还没有新作品。</div>';
+  works.forEach(w => {
+    const hl = ui.highlightId && ui.highlightId === w.id ? ' jr-hl' : '';
+    html += '<article class="jr-ao3-card' + hl + '" data-item-id="' + esc(w.id) + '">';
+    html += '  <div class="jr-ao3-head"><span class="jr-ao3-fandom">' + esc(currentTitle(st)) + '</span><span class="jr-dim">· ' + esc(w.author) + '</span></div>';
+    html += '  <h3 class="jr-ao3-title">' + esc(w.title) + '</h3>';
+    html += '  <div class="jr-ao3-meta">' +
+      (w.rating ? '<span class="jr-ao3-chip rating">' + esc(w.rating) + '</span>' : '') +
+      (w.category ? '<span class="jr-ao3-chip">' + esc(w.category) + '</span>' : '') +
+      arr(w.warnings).map(x => '<span class="jr-ao3-chip warn">' + esc(x) + '</span>').join('') + '</div>';
+    if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
+    if (w.summary) html += '  <div class="jr-ao3-summary"><b>Summary:</b> ' + escBr(w.summary) + '</div>';
+    if (w.body) html += '  <div class="jr-ao3-body">' + escBr(w.body) + '</div>';
+    html += zhHTML(w, 'ao3:' + w.id);
+    html += linksHTML(c, w);
+    html += '  <div class="jr-ao3-stats"><span>Kudos ' + fmtLikes(w.kudos) + '</span><span>Bookmarks ' + fmtLikes(w.bookmarks) + '</span><span>Hits ' + fmtLikes(w.hits) + '</span></div>';
+    if (w.comments && w.comments.length) {
+      html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条评论</summary>';
+      w.comments.forEach((cm, j) => {
+        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'ao3:' + w.id + ':c' + j) + '</div>';
+      });
+      html += '  </details>';
+    }
+    html += '</article>';
+  });
+  return html;
+}
+
+// ---------- Pixiv 视图 ----------
+function viewPixiv(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const lx = lxOf(st);
+  const data = c.platforms && c.platforms.pixiv;
+  const works = arr(data && data.works);
+  const typeLabel = { illust: 'イラスト · 插画', manga: '漫画', novel: '小説 · 小说' };
+  let html = '<div class="jr-forum-head"><b style="color:#0096fa">Pixiv</b><span class="jr-dim">插画 / 漫画 / 小说投稿站 · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 Pixiv 内容：需要在平台管理页启用 Pixiv 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
+  if (!works.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' Pixiv 上还没有新投稿。</div>';
+  works.forEach(w => {
+    const hl = ui.highlightId && ui.highlightId === w.id ? ' jr-hl' : '';
+    html += '<article class="jr-px-card' + hl + '" data-item-id="' + esc(w.id) + '">';
+    html += '  <div class="jr-px-head"><span class="jr-avatar" style="background:' + avatarColor(w.author) + '">' + avatarOf(w.author) + '</span>' +
+      '<div><div class="jr-author">' + esc(w.author) + '</div><div class="jr-post-sub">' + esc(typeLabel[w.type] || w.type) + '</div></div></div>';
+    if (w.type === 'illust' || w.imagePrompt) html += artHTML(c, 'pixiv', w);
+    html += '  <h3 class="jr-px-title">' + esc(w.title) + '</h3>';
+    if (w.caption) html += '  <div class="jr-px-caption">' + escBr(w.caption) + '</div>';
+    if (w.body) html += '  <div class="jr-px-body">' + escBr(w.body) + '</div>';
+    if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
+    html += zhHTML(w, 'pixiv:' + w.id);
+    html += linksHTML(c, w);
+    html += '  <div class="jr-px-stats"><span>🔖 ' + fmtLikes(w.bookmarks) + '</span><span>❤ ' + fmtLikes(w.likes) + '</span><span>👁 ' + fmtLikes(w.views) + '</span></div>';
+    if (w.comments && w.comments.length) {
+      html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条コメント</summary>';
+      w.comments.forEach((cm, j) => {
+        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'pixiv:' + w.id + ':c' + j) + '</div>';
       });
       html += '  </details>';
     }
