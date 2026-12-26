@@ -1,5 +1,5 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.4.0
+ * 读者反响 · SillyTavern 扩展  v2.6.0
  *
  * 是什么：
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
@@ -25,6 +25,14 @@
  *     「Adult Content 确认」；每种锁都有「暴力解锁」按钮直接查看；解锁状态随章节保存。
  *     平台注册表见 PLATFORMS；默认只启用「萝卜王」，其他平台（LOFTER / AO3 / Pixiv / X）
  *     在「设置 → 平台管理」里按需开启。跨平台链接默认关闭，必须在平台管理页手动开启。
+ *   v2.5.0（第 9 批）：各平台面板主题美化——每个平台都有自己的横幅与专属配色（萝卜王红黑漫画 /
+ *     LOFTER 薄荷绿清新卡片 / X 黑夜时间线 / AO3 酒红衬线档案馆 / Pixiv 天蓝圆润投稿卡片），
+ *     平台切换 chip 带各自平台色圆点；卡片、标签、评论区、译文、解锁面板、按钮都按平台主题换装。
+ *   v2.6.0（第 10 批）：平台改成彼此独立的窗口——萝卜王是主面板（本话 / 段评 / 论坛 / 数据 / 设置），
+ *     LOFTER / X / AO3 / Pixiv 启用后各自是一个独立浮窗（自带平台主题标题栏、可拖动、可同时开多个），
+ *     可从输入框上方平台按钮、平台管理页或跨平台链接打开；窗口默认跟随萝卜王当前话，也可单独选旧话回顾。
+ *     配图改为「有图显示图、没图纯文字」：去掉占位框和单独生图按钮；启用生图 API 后，更新一话时
+ *     自动把本话所有配图一次性批量生成并缓存，打开窗口直接显示图片。
  *
  * 怎么触发：
  *   1. 手动：点输入框上方的开关打开面板，再点面板右上角的 ＋ 更新一话。
@@ -37,7 +45,7 @@
 
 import { promptLexicon } from './lexicon.js';
 
-const VERSION = '2.4.0';
+const VERSION = '2.6.0';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';        // v2.0.0 的聊天数据键（只读兼容 / 迁移来源）
 const CHAT_KEY_V2 = 'radish_hub';          // v2.1.2 起的新键：萝卜王数据模型 v2
@@ -1750,6 +1758,9 @@ async function runUpdate(opt) {
     saveState(st);
     state = st;
 
+    // 启用了生图 API：本话配图在更新时一次性批量生成（不点按钮、不等打开平台窗口）
+    await generateChapterImages(st, chapter);
+
     if (!opt.auto) ui.viewNo = no;
     ui.error = '';
     ui.board = 'all';
@@ -1843,10 +1854,10 @@ const ui = {
   tab: 'chapter',
   board: 'all',
   radishView: 'forum',
-  communityPf: 'radish',
+  pfWin: {},          // 各平台独立窗口是否打开 { lofter, x, ao3, pixiv }
+  pfNo: {},           // 各平台窗口当前看的第几话（null / 未设 = 跟随萝卜王）
+  pfPos: {},          // 各平台窗口位置 { left, top, width, height }
   zhOpen: {},
-  imgBusy: {},
-  imgErr: {},
   lockErr: {},
   lockNo: {},
   highlightId: '',
@@ -1901,6 +1912,7 @@ function ensureEntryBar() {
     '  <span class="jr-entry-dot" id="jr-entry-dot" title="有新一话"></span>',
     '  <span class="jr-entry-switch" aria-hidden="true"><i></i></span>',
     '</button>',
+    '<span class="jr-entry-pfs" id="jr-entry-pfs"></span>',
   ].join('');
 
   // 放在输入行 #nonQRFormItems 之前，配合 CSS 的 order:20 排在输入框正上方
@@ -1910,6 +1922,11 @@ function ensureEntryBar() {
 
   const btn = bar.querySelector('#jr-entry-toggle');
   if (btn) btn.addEventListener('click', onEntryToggle);
+  bar.addEventListener('click', ev => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('[data-pfopen]') : null;
+    if (!b) return;
+    togglePfWin(b.getAttribute('data-pfopen'));
+  });
   renderEntryBar();
   return bar;
 }
@@ -1944,6 +1961,17 @@ function renderEntryBar() {
   }
   const dot = bar.querySelector('#jr-entry-dot');
   if (dot) dot.style.display = ui.unseen ? 'inline-block' : 'none';
+  // 已启用平台的小按钮：点一下打开 / 收起该平台的独立窗口
+  const pfsBox = bar.querySelector('#jr-entry-pfs');
+  if (pfsBox) {
+    let ph = '';
+    PLATFORMS.forEach(p => {
+      if (p.id === 'radish' || p.status !== 'ready' || !platformEnabled(p.id)) return;
+      ph += '<button type="button" class="jr-entry-pf' + (ui.pfWin[p.id] ? ' on' : '') + '" data-pfopen="' + p.id + '" style="--jr-pf-c:' + esc(p.color) + '" title="打开 / 收起 ' + esc(p.name) + ' 面板">' + esc(p.name) + '</button>';
+    });
+    pfsBox.innerHTML = ph;
+    pfsBox.style.display = ph ? '' : 'none';
+  }
 }
 
 // ============================================================
@@ -2202,6 +2230,7 @@ function render() {
     renderTabs();
     renderBody();
   }
+  renderPfWindows();
   renderEntryBar();
 }
 
@@ -2594,7 +2623,7 @@ function viewCrownBoard(st) {
 }
 
 // ============================================================
-// 社区页：平台 chips + LOFTER / X + 译文 + 跨平台链接 + 生图
+// 平台：名称 / 启用 / 独立窗口（LOFTER / X / AO3 / Pixiv 各自一个独立浮窗）
 // ============================================================
 function platformName(id) {
   const p = PLATFORMS.filter(x => x.id === id)[0];
@@ -2603,10 +2632,6 @@ function platformName(id) {
 
 function platformEnabled(id) {
   return id === 'radish' || !!(settings.platforms && settings.platforms[id]);
-}
-
-function communityPlatforms() {
-  return PLATFORMS.filter(p => p.status === 'ready' && (p.locked || (settings.platforms && settings.platforms[p.id]))).map(p => p.id);
 }
 
 function chapterPlatformItems(c, pf) {
@@ -2619,21 +2644,263 @@ function chapterPlatformItems(c, pf) {
   return [];
 }
 
-function viewCommunity(st) {
-  const list = communityPlatforms();
-  if (list.indexOf(ui.communityPf) < 0) ui.communityPf = 'radish';
-  let html = '<div class="jr-pf-chips">';
-  PLATFORMS.forEach(p => {
-    if (list.indexOf(p.id) < 0) return;
-    html += '<button class="jr-pf-chip' + (ui.communityPf === p.id ? ' active' : '') + '" data-cpf="' + p.id + '" style="--jr-pf-c:' + esc(p.color) + '">' + esc(p.name) + '</button>';
+const PF_WIN_ORDER = ['lofter', 'x', 'ao3', 'pixiv'];
+const PF_WIN_META = {
+  lofter: { logo: 'LOFTER', sub: '同人社区' },
+  x: { logo: 'X', sub: '实时时间线' },
+  ao3: { logo: 'AO3', sub: 'Archive of Our Own' },
+  pixiv: { logo: 'pixiv', sub: '插画 / 漫画 / 小说' },
+};
+const pfEls = {};
+let pfZ = 2147483010;
+
+function pfWindowOpen(pf) {
+  return !!pf && pf !== 'radish' && !!ui.pfWin[pf] && platformEnabled(pf);
+}
+
+function pfChapter(st, pf) {
+  const no = ui.pfNo[pf];
+  if (no !== null && no !== undefined) {
+    const hit = arr(st && st.chapters).filter(c => c.no === no)[0];
+    if (hit) return hit;
+  }
+  return currentChapter(st);
+}
+
+function togglePfWin(pf) {
+  if (!pf || pf === 'radish' || !platformEnabled(pf)) return;
+  if (ui.pfWin[pf]) ui.pfWin[pf] = false;
+  else ui.pfWin[pf] = true;
+  render();
+  if (ui.pfWin[pf]) focusPfWin(pf);
+}
+
+function focusPfWin(pf) {
+  const el = pfEls[pf];
+  if (!el) return;
+  el.style.zIndex = String(++pfZ);
+}
+
+function pfDefaultPos(pf) {
+  const idx = Math.max(0, PF_WIN_ORDER.indexOf(pf));
+  const v = vp();
+  const w = Math.min(380, Math.max(260, v.w - 24));
+  const h = Math.min(600, Math.max(240, v.h - 80));
+  let left = Math.max(8, Math.round((v.w - w) / 2) + idx * 14);
+  let top = 16 + idx * 18;
+  if (v.w > 860) {
+    // 电脑端：默认放在萝卜王面板左侧，一排放不下就错开
+    let base = 12;
+    try {
+      const r = root ? root.getBoundingClientRect() : null;
+      if (r && r.left > w + 30) base = Math.max(8, Math.round(r.left - w - 12));
+    } catch (e) { /* ignore */ }
+    left = Math.max(8, base - idx * 16);
+    top = 28 + idx * 20;
+  }
+  return { left: left, top: top, width: w, height: h };
+}
+
+function pfChOptions(st, pf, cur) {
+  const lx = lxOf(st);
+  const follow = currentChapter(st);
+  const pinned = ui.pfNo[pf] !== null && ui.pfNo[pf] !== undefined;
+  let h = '<option value="">' + (follow ? '跟随（第' + follow.no + lx.unit + '）' : '跟随萝卜王') + '</option>';
+  arr(st && st.chapters).forEach(c => {
+    h += '<option value="' + c.no + '"' + (pinned && cur && cur.no === c.no ? ' selected' : '') + '>第' + c.no + lx.unit + '</option>';
   });
-  html += '</div>';
-  if (ui.communityPf === 'lofter') html += viewLofter(st);
-  else if (ui.communityPf === 'x') html += viewX(st);
-  else if (ui.communityPf === 'ao3') html += viewAo3(st);
-  else if (ui.communityPf === 'pixiv') html += viewPixiv(st);
-  else html += viewRadish(st);
-  return html;
+  return h;
+}
+
+function pfWinHTML(pf, st) {
+  const meta = PF_WIN_META[pf];
+  const c = pfChapter(st, pf);
+  let head = '<div class="jr-pf-win-head">';
+  head += '<div class="jr-pf-win-brand"><span class="jr-pf-win-logo">' + esc(meta.logo) + '</span><span class="jr-pf-win-sub">' + esc(meta.sub) + '</span></div>';
+  head += '<div class="jr-pf-win-tools">';
+  head += '<select class="jr-pf-win-ch" data-pfch="' + pf + '" title="查看哪一话">' + pfChOptions(st, pf, c) + '</select>';
+  head += '<button type="button" class="jr-pf-win-btn" data-pfact="refresh" title="刷新">⟳</button>';
+  head += '<button type="button" class="jr-pf-win-btn" data-pfact="close" title="关闭">×</button>';
+  head += '</div></div>';
+  let body;
+  if (!st || !st.chapters || !st.chapters.length || !c) {
+    body = '<div class="jr-dim jr-pad">还没有内容：先在萝卜王面板里更新一话，这里会同步出现该平台的内容。</div>';
+  } else {
+    const view = pf === 'lofter' ? viewLofter : pf === 'x' ? viewX : pf === 'ao3' ? viewAo3 : viewPixiv;
+    body = '<div class="jr-pf-view jr-pf-view-' + pf + '">' + view(st, c) + '</div>';
+  }
+  return head + '<div class="jr-body jr-pf-win-body">' + body + '</div>';
+}
+
+function renderPfWindows() {
+  const host = document.documentElement || document.body;
+  if (!host) return;
+  const st = state || freshState();
+  PF_WIN_ORDER.forEach(pf => {
+    const on = pfWindowOpen(pf);
+    let el = pfEls[pf];
+    if (!on) {
+      if (el && el.parentNode) el.parentNode.removeChild(el);
+      delete pfEls[pf];
+      return;
+    }
+    if (!el || !el.isConnected) {
+      el = document.createElement('div');
+      el.id = 'jr-pf-win-' + pf;
+      el.className = 'jr-pf-win jr-pf-win-' + pf;
+      el.setAttribute('data-pfwin', pf);
+      const pos = ui.pfPos[pf] || pfDefaultPos(pf);
+      el.style.left = pos.left + 'px';
+      el.style.top = pos.top + 'px';
+      el.style.width = pos.width + 'px';
+      el.style.height = pos.height + 'px';
+      el.style.zIndex = String(++pfZ);
+      bindPfWin(el, pf);
+      host.appendChild(el);
+      pfEls[pf] = el;
+    }
+    el.innerHTML = pfWinHTML(pf, st);
+    const hl = el.querySelector('.jr-hl');
+    if (hl && typeof hl.scrollIntoView === 'function') {
+      try { hl.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
+    }
+  });
+}
+
+function bindPfWin(el, pf) {
+  el.addEventListener('mousedown', () => focusPfWin(pf), true);
+  el.addEventListener('touchstart', () => focusPfWin(pf), { capture: true, passive: true });
+  el.addEventListener('click', ev => onPfWinClick(ev, pf));
+  el.addEventListener('change', ev => {
+    const t = ev.target;
+    if (t && t.getAttribute && t.getAttribute('data-pfch') === pf) {
+      ui.pfNo[pf] = t.value === '' ? null : num(t.value, null);
+      ui.highlightId = '';
+      render();
+    }
+  });
+  el.addEventListener('keydown', ev => {
+    if (ev.key !== 'Enter') return;
+    const t = ev.target;
+    if (!t || !t.classList || !t.classList.contains('jr-lock-input')) return;
+    const box = t.closest ? t.closest('.jr-lock') : null;
+    if (!box) return;
+    ev.preventDefault();
+    submitLock(box.getAttribute('data-lock-id'));
+  });
+  bindPfDrag(el);
+}
+
+function onPfWinClick(ev, pf) {
+  const pbtn = ev.target.closest ? ev.target.closest('[data-pfact]') : null;
+  if (pbtn) {
+    const a = pbtn.getAttribute('data-pfact');
+    if (a === 'close') { ui.pfWin[pf] = false; render(); return; }
+    if (a === 'refresh') { state = loadState() || state || freshState(); render(); return; }
+  }
+  const el = ev.target.closest ? ev.target.closest('[data-act]') : null;
+  if (!el) return;
+  runPfAction(el.getAttribute('data-act'), el);
+}
+
+function bindPfDrag(el) {
+  const pf = el.getAttribute('data-pfwin');
+  let drag = null;
+  function inHead(ev) {
+    const t = ev.target;
+    if (!t || !t.closest) return false;
+    if (t.closest('button, select, input, a')) return false;
+    return !!t.closest('.jr-pf-win-head');
+  }
+  function begin(x, y) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 60) return false;
+    drag = { dx: x - rect.left, dy: y - rect.top };
+    return true;
+  }
+  function to(x, y) {
+    if (!drag) return;
+    const v = vp();
+    const w = el.offsetWidth || 360, h = el.offsetHeight || 500;
+    const left = Math.min(v.w - 60, Math.max(60 - w, x - drag.dx));
+    const top = Math.min(v.h - 30, Math.max(0, y - drag.dy));
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+  }
+  function done() {
+    if (!drag) return;
+    drag = null;
+    ui.pfPos[pf] = { left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height };
+  }
+  el.addEventListener('mousedown', ev => {
+    if (ev.button !== 0 || !inHead(ev)) return;
+    if (!begin(ev.clientX, ev.clientY)) return;
+    ev.preventDefault();
+    const m = e => to(e.clientX, e.clientY);
+    const u = () => { document.removeEventListener('mousemove', m); document.removeEventListener('mouseup', u); done(); };
+    document.addEventListener('mousemove', m);
+    document.addEventListener('mouseup', u);
+  });
+  el.addEventListener('touchstart', ev => {
+    if (!inHead(ev)) return;
+    const t = ev.touches[0]; if (!t) return;
+    begin(t.clientX, t.clientY);
+  }, { passive: true });
+  el.addEventListener('touchmove', ev => {
+    if (!drag) return;
+    const t = ev.touches[0]; if (!t) return;
+    to(t.clientX, t.clientY);
+    ev.preventDefault();
+  }, { passive: false });
+  el.addEventListener('touchend', done);
+  el.addEventListener('touchcancel', done);
+}
+
+// 跳转：萝卜王目标 → 打开主面板论坛并高亮；其他平台 → 打开 / 置前该平台独立窗口并高亮
+function jumpToItem(pf, id, no) {
+  if (!pf || !platformEnabled(pf)) return;
+  if (pf === 'radish') {
+    if (no !== null && no !== undefined) ui.viewNo = no;
+    ui.tab = 'forum';
+    ui.radishView = 'forum';
+    ui.highlightId = id;
+    if (!ui.open) forceOpenPanel();
+    else render();
+    return;
+  }
+  if (pf === 'radish' || !PF_WIN_META[pf]) return;
+  ui.pfWin[pf] = true;
+  const cur = currentChapter(state);
+  if (no !== null && no !== undefined && (!cur || cur.no !== no)) ui.pfNo[pf] = no;
+  ui.highlightId = id;
+  render();
+  focusPfWin(pf);
+}
+
+// 主面板和平台窗口共用的点击动作
+function runPfAction(act, el) {
+  if (act === 'toggle-zh') {
+    const key = el.getAttribute('data-zhkey') || '';
+    ui.zhOpen[key] = !zhOpenOf(key);
+    render();
+  } else if (act === 'jump-link') {
+    jumpToItem(el.getAttribute('data-pf') || 'radish', el.getAttribute('data-id') || '', num(el.getAttribute('data-no'), null));
+  } else if (act === 'open-img') {
+    openLightbox(el.getAttribute('data-src') || '');
+  } else if (act === 'lock-yes') {
+    const w = findLockItem(state, el.getAttribute('data-id'));
+    if (w) { w.unlocked = true; w.unlockedBy = 'yes'; delete ui.lockNo[w.id]; saveState(state); render(); }
+  } else if (act === 'lock-no') {
+    ui.lockNo[el.getAttribute('data-id')] = true;
+    render();
+  } else if (act === 'lock-brute') {
+    const w = findLockItem(state, el.getAttribute('data-id'));
+    if (w) { w.unlocked = true; w.unlockedBy = 'brute'; saveState(state); render(); }
+  } else if (act === 'lock-submit') {
+    submitLock(el.getAttribute('data-id'));
+  } else if (act === 'open-author') {
+    openAuthorModal(el.getAttribute('data-name'), num(el.getAttribute('data-no'), null));
+  }
 }
 
 // ---------- 译文（同步生成，点「译」展开，不额外调 AI） ----------
@@ -2685,7 +2952,7 @@ function linksHTML(c, item) {
   ).join('') + '</div>';
 }
 
-// ---------- 同人图 / 配图（占位块 → 点「查看图片」调一次生图 API → 缓存进章节数据） ----------
+// ---------- 同人图 / 配图：有图就直接显示图片，没图就是纯文字（不占位、不单独点按钮） ----------
 function mediaKey(platform, id) {
   return platform + ':' + id;
 }
@@ -2693,23 +2960,65 @@ function findMediaItem(c, platform, id) {
   return chapterPlatformItems(c, platform).filter(it => it.id === id)[0] || null;
 }
 function artHTML(c, platform, item) {
-  const key = mediaKey(platform, item.id);
-  if (item.imageData) {
-    return '<div class="jr-art jr-art-imgwrap" data-item-id="' + esc(item.id) + '"><img class="jr-art-img" data-act="open-img" data-src="' + esc(item.imageData) + '" src="' + esc(item.imageData) + '" alt="' + (platform === 'lofter' ? '同人图' : '配图') + '"></div>';
+  if (!item || !item.imageData) return '';
+  return '<div class="jr-art jr-art-imgwrap" data-item-id="' + esc(item.id) + '"><img class="jr-art-img" data-act="open-img" data-src="' + esc(item.imageData) + '" src="' + esc(item.imageData) + '" alt="' + (platform === 'lofter' ? '同人图' : '配图') + '"></div>';
+}
+
+// 更新一话时：如果启用了生图 API，就把本话所有带 imagePrompt 的配图一次性批量生成好（不点按钮、不等打开窗口）
+function chapterImageItems(c) {
+  const out = [];
+  if (!c) return out;
+  const add = (pf, list) => arr(list).forEach(it => { if (it && it.imagePrompt && !it.imageData) out.push({ pf: pf, item: it }); });
+  add('lofter', c.platforms && c.platforms.lofter && c.platforms.lofter.posts);
+  add('x', c.platforms && c.platforms.x && c.platforms.x.tweets);
+  add('pixiv', c.platforms && c.platforms.pixiv && c.platforms.pixiv.works);
+  return out;
+}
+async function generateChapterImages(st, c) {
+  const cfg = settings.imageGen || {};
+  if (!cfg.enabled) return;
+  const items = chapterImageItems(c);
+  if (!items.length) return;
+  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
+  if (!base) { notify('warning', '图片生成：还没有填写接口地址（Base URL），本话配图已跳过'); return; }
+  const apiKey = loadImageKey();
+  stopBusyTicker();
+  let ok = 0, fail = 0, lastErr = '';
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    ui.busyText = '正在生成配图 ' + (i + 1) + '/' + items.length + '…';
+    const bt = root && root.querySelector('#jr-busy-text');
+    if (bt) bt.textContent = ui.busyText;
+    const prompt = buildImagePrompt(it.item.imagePrompt, cfg);
+    try {
+      const res = await fetch(base + '/images/generations', {
+        method: 'POST',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+        body: JSON.stringify({ model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024', response_format: 'b64_json' }),
+      });
+      if (!res.ok) {
+        let msg = '';
+        try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
+        throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+      }
+      const j = await res.json();
+      const d = j && j.data && j.data[0];
+      let src = '';
+      if (d && d.b64_json) src = 'data:image/png;base64,' + d.b64_json;
+      else if (d && d.url) src = d.url;
+      if (!src) throw new Error('接口没有返回图片数据');
+      it.item.imageData = src;
+      it.item.imagePromptUsed = prompt;
+      it.item.imageAt = Date.now();
+      ok += 1;
+      saveState(st);
+    } catch (err) {
+      fail += 1;
+      lastErr = (err && err.message) ? err.message : String(err);
+    }
   }
-  const busy = !!ui.imgBusy[key];
-  const err = ui.imgErr[key] || '';
-  const can = !!(settings.imageGen && settings.imageGen.enabled);
-  let h = '<div class="jr-art jr-art-ph" data-item-id="' + esc(item.id) + '">';
-  h += '<div class="jr-art-ph-icon">🖼</div>';
-  h += '<div class="jr-art-ph-text">' + (platform === 'lofter' ? '同人图' : '配图') + (can ? '' : '（未启用图片生成 API）') + '</div>';
-  if (item.imagePrompt) h += '<div class="jr-art-ph-prompt">' + esc(item.imagePrompt) + '</div>';
-  if (can) {
-    h += '<button class="jr-btn jr-mini" data-act="gen-image" data-pf="' + esc(platform) + '" data-id="' + esc(item.id) + '" data-no="' + c.no + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '生成中…' : '查看图片（生成）') + '</button>';
-  }
-  if (err) h += '<div class="jr-art-err">' + esc(err) + '</div>';
-  h += '</div>';
-  return h;
+  if (ok) notify('success', '本话配图已生成 ' + ok + ' 张');
+  if (fail) notify('warning', '有 ' + fail + ' 张配图生成失败：' + String(lastErr).slice(0, 100));
 }
 
 let lightboxEl = null;
@@ -2727,62 +3036,14 @@ function openLightbox(src) {
   lightboxEl = el;
 }
 
-async function genImage(platform, id, no) {
-  const st = state || loadState();
-  const c = st && arr(st.chapters).filter(x => x.no === no)[0];
-  const item = findMediaItem(c, platform, id);
-  if (!item) return;
-  const key = mediaKey(platform, id);
-  if (ui.imgBusy[key]) return;
-  const cfg = settings.imageGen || {};
-  if (!cfg.enabled) { notify('warning', '先在平台管理页启用图片生成'); return; }
-  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
-  if (!base) { ui.imgErr[key] = '还没有填写接口地址（Base URL）'; render(); return; }
-  if (!item.imagePrompt) { ui.imgErr[key] = '这条内容没有 imagePrompt，无法生成'; render(); return; }
-  const prompt = buildImagePrompt(item.imagePrompt, cfg);
-  const apiKey = loadImageKey();
-  ui.imgBusy[key] = true;
-  ui.imgErr[key] = '';
-  render();
-  try {
-    const res = await fetch(base + '/images/generations', {
-      method: 'POST',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
-      body: JSON.stringify({ model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024', response_format: 'b64_json' }),
-    });
-    if (!res.ok) {
-      let msg = '';
-      try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-      throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
-    }
-    const j = await res.json();
-    const d = j && j.data && j.data[0];
-    let src = '';
-    if (d && d.b64_json) src = 'data:image/png;base64,' + d.b64_json;
-    else if (d && d.url) src = d.url;
-    if (!src) throw new Error('接口没有返回图片数据');
-    item.imageData = src;
-    item.imagePromptUsed = prompt;
-    item.imageAt = Date.now();
-    saveState(st);
-    state = st;
-  } catch (err) {
-    ui.imgErr[key] = (err && err.message) ? err.message : String(err);
-    notify('error', '图片生成失败：' + ui.imgErr[key]);
-  } finally {
-    delete ui.imgBusy[key];
-    render();
-  }
-}
-
 // ---------- LOFTER 视图 ----------
-function viewLofter(st) {
-  const c = currentChapter(st);
+function viewLofter(st, c) {
+  c = c || currentChapter(st);
   if (!c) return emptyHTML();
   const lx = lxOf(st);
   const data = c.platforms && c.platforms.lofter;
   const posts = arr(data && data.posts);
-  let html = '<div class="jr-forum-head"><b style="color:#00b96b">LOFTER</b><span class="jr-dim">同人社区 · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  let html = '';
   if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 LOFTER 内容：需要在平台管理页启用 LOFTER 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
   if (!posts.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' LOFTER 上没有新内容。</div>';
   posts.forEach(p => {
@@ -2791,7 +3052,7 @@ function viewLofter(st) {
     html += '  <div class="jr-lf-head"><span class="jr-avatar" style="background:' + avatarColor(p.author) + '">' + avatarOf(p.author) + '</span>' +
       '<div class="jr-lf-who"><div class="jr-author">' + esc(p.author) + '</div><div class="jr-post-sub">' + (p.type === 'art' ? '同人图' : '同人文') + ' · ❤ ' + fmtLikes(p.likes) + '</div></div></div>';
     html += '  <h3 class="jr-lf-title">' + esc(p.title) + '</h3>';
-    if (p.type === 'art') html += artHTML(c, 'lofter', p);
+    if (p.type === 'art' || p.imagePrompt || p.imageData) html += artHTML(c, 'lofter', p);
     if (p.body) html += '  <div class="jr-lf-body">' + escBr(p.body) + '</div>';
     if (p.tags && p.tags.length) html += '  <div class="jr-tags">' + p.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
     html += zhHTML(p, 'lofter:' + p.id);
@@ -2809,13 +3070,13 @@ function viewLofter(st) {
 }
 
 // ---------- X 视图 ----------
-function viewX(st) {
-  const c = currentChapter(st);
+function viewX(st, c) {
+  c = c || currentChapter(st);
   if (!c) return emptyHTML();
   const lx = lxOf(st);
   const data = c.platforms && c.platforms.x;
   const tweets = arr(data && data.tweets);
-  let html = '<div class="jr-forum-head"><b style="color:#111">X</b><span class="jr-dim">实时时间线 · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  let html = '';
   if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 X 内容：需要在平台管理页启用 X 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
   if (!tweets.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' X 上没有人讨论。</div>';
   tweets.forEach(t => {
@@ -2826,7 +3087,7 @@ function viewX(st) {
       '<div class="jr-post-sub">' + (t.time ? esc(t.time) + ' · ' : '') + 'X</div></div></div>';
     html += '  <div class="jr-x-body">' + escBr(t.body) + '</div>';
     html += zhHTML(t, 'x:' + t.id);
-    if (t.imagePrompt) html += artHTML(c, 'x', t);
+    if (t.imagePrompt || t.imageData) html += artHTML(c, 'x', t);
     html += '  <div class="jr-x-actions"><span>💬 ' + fmtLikes(t.replies ? t.replies.length : 0) + '</span><span>🔁 ' + fmtLikes(t.retweets) + '</span><span>❤ ' + fmtLikes(t.likes) + '</span></div>';
     html += linksHTML(c, t);
     if (t.replies && t.replies.length) {
@@ -2843,10 +3104,14 @@ function viewX(st) {
 
 // ---------- 解锁：R-18 / 成人内容确认 / 密码 / 合言葉 ----------
 function findLockItem(st, id) {
-  const c = currentChapter(st || state);
-  if (!c) return null;
-  const pool = chapterPlatformItems(c, 'pixiv').concat(chapterPlatformItems(c, 'ao3'));
-  return pool.filter(w => w.id === id)[0] || null;
+  const chapters = arr((st || state) && (st || state).chapters);
+  for (let i = 0; i < chapters.length; i++) {
+    const c = chapters[i];
+    const pool = chapterPlatformItems(c, 'pixiv').concat(chapterPlatformItems(c, 'ao3'));
+    const hit = pool.filter(w => w.id === id)[0];
+    if (hit) return hit;
+  }
+  return null;
 }
 
 function unlockedTag(w) {
@@ -2890,7 +3155,7 @@ function submitLock(id) {
   const st = state || loadState();
   const w = findLockItem(st, id);
   if (!w || !w.lock) return;
-  const input = root && root.querySelector('#jr-lock-input-' + id);
+  const input = document.getElementById('jr-lock-input-' + id);
   const val = input ? String(input.value || '').trim() : '';
   const ans = String(w.lock.answer || '').trim();
   if (val && val.toLowerCase() === ans.toLowerCase()) {
@@ -2910,9 +3175,11 @@ function closeAuthorModal() {
   if (authorModalEl && authorModalEl.parentNode) authorModalEl.parentNode.removeChild(authorModalEl);
   authorModalEl = null;
 }
-function openAuthorModal(name) {
+function openAuthorModal(name, no) {
   const st = state || loadState();
-  const c = currentChapter(st);
+  let c = null;
+  if (no !== null && no !== undefined) c = arr(st && st.chapters).filter(x => x.no === no)[0] || null;
+  c = c || currentChapter(st);
   const data = c && c.platforms && c.platforms.pixiv;
   const authors = arr(data && data.authors);
   const a = authors.filter(x => x.name === name)[0] || { name: name, bio: '', followers: 0 };
@@ -2939,13 +3206,13 @@ function openAuthorModal(name) {
 }
 
 // ---------- AO3 视图 ----------
-function viewAo3(st) {
-  const c = currentChapter(st);
+function viewAo3(st, c) {
+  c = c || currentChapter(st);
   if (!c) return emptyHTML();
   const lx = lxOf(st);
   const data = c.platforms && c.platforms.ao3;
   const works = arr(data && data.works);
-  let html = '<div class="jr-forum-head"><b style="color:#990000">AO3</b><span class="jr-dim">Archive of Our Own · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  let html = '';
   if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 AO3 内容：需要在平台管理页启用 AO3 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
   if (!works.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' AO3 上还没有新作品。</div>';
   works.forEach(w => {
@@ -2981,21 +3248,21 @@ function viewAo3(st) {
 }
 
 // ---------- Pixiv 视图 ----------
-function viewPixiv(st) {
-  const c = currentChapter(st);
+function viewPixiv(st, c) {
+  c = c || currentChapter(st);
   if (!c) return emptyHTML();
   const lx = lxOf(st);
   const data = c.platforms && c.platforms.pixiv;
   const works = arr(data && data.works);
   const typeLabel = { illust: 'イラスト · 插画', manga: '漫画', novel: '小説 · 小说' };
-  let html = '<div class="jr-forum-head"><b style="color:#0096fa">Pixiv</b><span class="jr-dim">插画 / 漫画 / 小说投稿站 · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  let html = '';
   if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 Pixiv 内容：需要在平台管理页启用 Pixiv 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
   if (!works.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' Pixiv 上还没有新投稿。</div>';
   works.forEach(w => {
     const hl = ui.highlightId && ui.highlightId === w.id ? ' jr-hl' : '';
     html += '<article class="jr-px-card' + hl + '" data-item-id="' + esc(w.id) + '">';
     html += '  <div class="jr-px-head"><span class="jr-avatar" style="background:' + avatarColor(w.author) + '">' + avatarOf(w.author) + '</span>' +
-      '<div><div class="jr-author"><button class="jr-author-link" data-act="open-author" data-name="' + esc(w.author) + '" title="查看作者主页">' + esc(w.author) + '</button></div>' +
+      '<div><div class="jr-author"><button class="jr-author-link" data-act="open-author" data-name="' + esc(w.author) + '" data-no="' + c.no + '" title="查看作者主页">' + esc(w.author) + '</button></div>' +
       '<div class="jr-post-sub">' + esc(typeLabel[w.type] || w.type) + (w.lock ? ' · <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div></div></div>';
     html += '  <h3 class="jr-px-title">' + esc(w.title) + '</h3>';
     if (w.lock && !w.unlocked) {
@@ -3003,7 +3270,7 @@ function viewPixiv(st) {
       html += lockHTML(c, w, 'pixiv');
     } else {
       if (w.lock) html += '  <div class="jr-unlocked-row">' + unlockedTag(w) + '</div>';
-      if (w.type === 'illust' || w.imagePrompt) html += artHTML(c, 'pixiv', w);
+      if (w.type === 'illust' || w.imagePrompt || w.imageData) html += artHTML(c, 'pixiv', w);
       if (w.caption) html += '  <div class="jr-px-caption">' + escBr(w.caption) + '</div>';
       if (w.body) html += '  <div class="jr-px-body">' + escBr(w.body) + '</div>';
       if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
@@ -3196,7 +3463,7 @@ function viewPlatforms() {
   // 1) 平台启用
   html += '<div class="jr-block">';
   html += '  <div class="jr-block-title">平台</div>';
-  html += '  <p class="jr-dim">默认只启用「萝卜王」。其他平台按需在这里打开：打开后，下一话更新时会一并生成该平台的内容（已更新的旧话不会补生成，可在本话页重roll）。</p>';
+  html += '  <p class="jr-dim">默认只启用「萝卜王」。其他平台按需在这里打开：打开后，下一话更新时会一并生成该平台的内容（已更新的旧话不会补生成，可在本话页重roll）。每个已启用的平台都有自己的<b>独立窗口</b>，可以从这里、输入框上方的平台按钮或跨平台链接打开。</p>';
   PLATFORMS.forEach(p => {
     const on = p.locked ? true : !!settings.platforms[p.id];
     const badge = p.locked ? '<span class="jr-badge on">固定启用</span>'
@@ -3213,6 +3480,9 @@ function viewPlatforms() {
     html += '  </div>';
     html += '  <div class="jr-pf-intro">' + esc(p.intro) + '</div>';
     html += '  <div class="jr-pf-meta"><span>语言：' + esc(p.langNote) + '</span><span>' + esc(p.tokenHint) + '</span></div>';
+    if (!p.locked && on && p.status === 'ready') {
+      html += '  <div class="jr-row jr-pf-openrow"><button class="jr-btn jr-mini" data-act="open-pfwin" data-pfopen="' + esc(p.id) + '">' + (ui.pfWin[p.id] ? '关闭 ' : '打开 ') + esc(p.name) + ' 独立窗口</button></div>';
+    }
     html += '</div>';
   });
   html += '</div>';
@@ -3245,7 +3515,7 @@ function viewPlatforms() {
   // 5) 图片生成 API
   html += '<div class="jr-block">';
   html += '  <div class="jr-block-title">图片生成 API（可选）</div>';
-  html += '  <p class="jr-dim">给同人图 / 插画类内容配一个生图接口：OpenAI 兼容格式（<code>POST {接口地址}/images/generations</code>）。不配置也能正常用，同人图只显示文字占位块；只有点击「查看图片」时才会调用一次，结果会缓存。</p>';
+  html += '  <p class="jr-dim">给同人图 / 插画类内容配一个生图接口：OpenAI 兼容格式（<code>POST {接口地址}/images/generations</code>）。不配置也能正常用，卡片只显示文字；启用后，每次更新一话时会自动把本话所有配图<b>一起批量生成</b>并缓存，打开平台窗口时直接显示图片（不需要逐张点按钮）。</p>';
   html += '  <label class="jr-check"><input type="checkbox" data-set="imageGen.enabled"' + (ig.enabled ? ' checked' : '') + '><span>启用图片生成</span></label>';
 
   html += '  <div class="jr-form">';
@@ -3283,7 +3553,7 @@ const PAGES = {
 const TABS = [
   { id: 'chapter', label: '本话', render: viewChapter },
   { id: 'danmaku', label: '弹幕', render: viewDanmaku },
-  { id: 'forum', label: '社区', render: viewCommunity },
+  { id: 'forum', label: '论坛', render: viewRadish },
   { id: 'stats', label: '数据', render: viewStats },
   { id: 'settings', label: '设置', render: viewSettings },
 ];
@@ -3309,19 +3579,9 @@ function onRootClick(e) {
     return;
   }
 
-  const cpfBtn = e.target.closest('[data-cpf]');
-  if (cpfBtn && root.contains(cpfBtn)) {
-    ui.communityPf = cpfBtn.getAttribute('data-cpf') || 'radish';
-    ui.highlightId = '';
-    ui.tab = 'forum';
-    render();
-    return;
-  }
-
   const rviewBtn = e.target.closest('[data-rview]');
   if (rviewBtn && root.contains(rviewBtn)) {
     ui.radishView = rviewBtn.getAttribute('data-rview') || 'forum';
-    ui.communityPf = 'radish';
     if (ui.tab !== 'forum') ui.tab = 'forum';
     render();
     return;
@@ -3366,37 +3626,10 @@ function onRootClick(e) {
   } else if (act === 'play-dm') {
     const c = currentChapter(state);
     playDanmaku(c ? c.danmaku : []);
-  } else if (act === 'lock-yes') {
-    const w = findLockItem(state, el.getAttribute('data-id'));
-    if (w) { w.unlocked = true; w.unlockedBy = 'yes'; delete ui.lockNo[w.id]; saveState(state); render(); }
-  } else if (act === 'lock-no') {
-    ui.lockNo[el.getAttribute('data-id')] = true;
-    render();
-  } else if (act === 'lock-brute') {
-    const w = findLockItem(state, el.getAttribute('data-id'));
-    if (w) { w.unlocked = true; w.unlockedBy = 'brute'; saveState(state); render(); }
-  } else if (act === 'lock-submit') {
-    submitLock(el.getAttribute('data-id'));
-  } else if (act === 'open-author') {
-    openAuthorModal(el.getAttribute('data-name'));
-  } else if (act === 'toggle-zh') {
-    const key = el.getAttribute('data-zhkey') || '';
-    ui.zhOpen[key] = !zhOpenOf(key);
-    render();
-  } else if (act === 'jump-link') {
-    const pf = el.getAttribute('data-pf') || 'radish';
-    const id = el.getAttribute('data-id') || '';
-    const no = num(el.getAttribute('data-no'), null);
-    if (no) ui.viewNo = no;
-    ui.tab = 'forum';
-    ui.communityPf = pf;
-    if (pf === 'radish') ui.radishView = 'forum';
-    ui.highlightId = id;
-    render();
-  } else if (act === 'gen-image') {
-    genImage(el.getAttribute('data-pf') || '', el.getAttribute('data-id') || '', num(el.getAttribute('data-no'), 0));
-  } else if (act === 'open-img') {
-    openLightbox(el.getAttribute('data-src') || '');
+  } else if (act === 'toggle-zh' || act === 'jump-link' || act === 'open-img' || act === 'lock-yes' || act === 'lock-no' || act === 'lock-brute' || act === 'lock-submit' || act === 'open-author') {
+    runPfAction(act, el);
+  } else if (act === 'open-pfwin') {
+    togglePfWin(el.getAttribute('data-pfopen'));
   } else if (act === 'open-chapter') {
     ui.viewNo = num(el.getAttribute('data-no'), null);
     ui.tab = 'chapter';
@@ -3460,6 +3693,7 @@ function onRootChange(e) {
   if (pf) {
     if (pf !== 'radish') {
       settings.platforms[pf] = !!el.checked;
+      if (!el.checked) ui.pfWin[pf] = false;
       saveSettings();
       render();
     }
@@ -3609,6 +3843,8 @@ function openUpdateModal() {
   const lx = lxOf(st);
   const no = num(st.chapter, 0) + 1;
 
+  const enPfs = PLATFORMS.filter(p => p.id !== 'radish' && p.status === 'ready' && settings.platforms[p.id]).map(p => p.name);
+  const willImg = !!(settings.imageGen && settings.imageGen.enabled);
   const mask = document.createElement('div');
   mask.id = MODAL_ID;
   mask.innerHTML = [
@@ -3620,7 +3856,7 @@ function openUpdateModal() {
     '      <textarea class="jr-textarea" id="jr-modal-note" placeholder="例：主角在雨中对宿敌摊牌，觉醒第二形态；结尾镜头给到天台上的神秘人。"></textarea></label>',
     '    <label class="jr-field"><span>标题（可选）</span>',
     '      <input class="jr-input" id="jr-modal-title" placeholder="留空由 AI 拟定"></label>',
-    '    <div class="jr-modal-note">将调用一次 AI 生成萝卜王社区反响，约 3~6k tokens。' + (Object.keys(settings.platforms).filter(k => k !== 'radish' && settings.platforms[k]).length ? '（其他平台将在后续版本一并生成）' : '') + '</div>',
+    '    <div class="jr-modal-note">将调用一次 AI，同步生成：' + esc(['萝卜王'].concat(enPfs).join(' / ')) + ' 的内容' + (willImg ? '，并批量生成本话配图' : '') + '（约 3~8k tokens）。各平台在各自的独立窗口里查看。</div>',
     '  </div>',
     '  <div class="jr-modal-actions">',
     '    <button class="jr-btn" data-mact="cancel">取消</button>',
@@ -3741,6 +3977,7 @@ function openSetupModal(onDone) {
     s.profile.platforms = Object.assign({}, defaultPlatforms(), s.profile.platforms || {}, { radish: true });
     s.title = s.profile.workTitle || s.title || currentTitle(s);
     settings.platforms = Object.assign({}, settings.platforms, s.profile.platforms, { radish: true });
+    Object.keys(ui.pfWin).forEach(k => { if (!settings.platforms[k]) ui.pfWin[k] = false; });
     saveSettings();
     saveState(s);
     state = s;
@@ -3843,6 +4080,8 @@ function onChatChanged() {
   try {
     state = loadState() || freshState();
     ui.viewNo = null;
+    ui.pfNo = {};
+    ui.highlightId = '';
     ui.tab = 'chapter';
     ui.error = '';
     ui.board = 'all';
@@ -3947,6 +4186,13 @@ function cleanup() {
     onWindowResize = null;
   }
   closeModal();
+  closeLightbox();
+  closeAuthorModal();
+  Object.keys(pfEls).forEach(k => {
+    const el = pfEls[k];
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+    delete pfEls[k];
+  });
   const bar = document.getElementById(ENTRY_BAR_ID);
   if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
   if (root && root.parentNode) root.parentNode.removeChild(root);
