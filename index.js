@@ -1,5 +1,5 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.1.2
+ * 读者反响 · SillyTavern 扩展  v2.2.0
  *
  * 是什么：
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
@@ -13,6 +13,10 @@
  *     + 王冠战榜（rivals 5~9 部虚构对手作品、名次对齐、升降、连冠、反超提示；老数据自动补对手）
  *     + 活人感（常驻网友 cast 跨话延续、persona 复用、风格规则与 few-shot 示例、lexicon 接入提示词、
  *     本地活人感质检 realismCheck 并在本话页提示，可在设置里关闭）。
+ *   v2.2.0（第 6 批）：社区页平台 chips（萝卜王 / LOFTER / X）+ LOFTER 同人社区视图（同人文 / 同人图）
+ *     + X 时间线视图（推文 / 转发 / 回复 / 海外粉）+ 同步译文 zh 与「译」按钮
+ *     + 跨平台链接（refs → 可点击链接，默认关，开启后点击跳转并高亮）+ 生图调用（/images/generations）
+ *     与缓存（图片存进章节数据，灯箱查看，已缓存不重复请求）。
  *     平台注册表见 PLATFORMS；默认只启用「萝卜王」，其他平台（LOFTER / AO3 / Pixiv / X）
  *     在「设置 → 平台管理」里按需开启。跨平台链接默认关闭，必须在平台管理页手动开启。
  *
@@ -27,7 +31,7 @@
 
 import { promptLexicon } from './lexicon.js';
 
-const VERSION = '2.1.3';
+const VERSION = '2.2.0';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';        // v2.0.0 的聊天数据键（只读兼容 / 迁移来源）
 const CHAT_KEY_V2 = 'radish_hub';          // v2.1.2 起的新键：萝卜王数据模型 v2
@@ -153,7 +157,7 @@ const PLATFORMS = [
     tokenHint: '约 2.5~4k tokens/话',
   },
   {
-    id: 'lofter', name: 'LOFTER', color: '#00b96b', defaultEnabled: false, status: 'soon',
+    id: 'lofter', name: 'LOFTER', color: '#00b96b', defaultEnabled: false, status: 'ready',
     intro: '同人创作社区：同人文、同人图',
     langNote: '中文为主，可夹英文 / 日文',
     tokenHint: '约 1~2k tokens/话（含译文）',
@@ -171,7 +175,7 @@ const PLATFORMS = [
     tokenHint: '约 1.5~2.5k tokens/话（含译文）',
   },
   {
-    id: 'x', name: 'X', color: '#111111', defaultEnabled: false, status: 'soon',
+    id: 'x', name: 'X', color: '#111111', defaultEnabled: false, status: 'ready',
     intro: '短推文、转发、串、趋势',
     langNote: '中文为主，可夹英文 / 日文',
     tokenHint: '约 1~2k tokens/话（含译文）',
@@ -767,6 +771,27 @@ function buildPrompt(o) {
     ].join('\n')
     : '';
 
+  const hasLofter = !!(o.platforms && o.platforms.lofter);
+  const hasX = !!(o.platforms && o.platforms.x);
+  const extraSchema = [];
+  if (hasLofter) {
+    extraSchema.push(
+      '  "lofter": {',
+      '    "posts": [',
+      '      { "type": "text", "title": "同人文 / 同人图标题", "body": "同人文片段（≤300字）或图说明", "author": "LOFTER ID", "tags": ["#CP名#", "#作品名#"], "likes": 128, "imagePrompt": "", "comments": [ { "author": "ID", "body": "评论", "likes": 3 } ] }',
+      '    ]',
+      '  }' + (hasX ? ',' : '')
+    );
+  }
+  if (hasX) {
+    extraSchema.push(
+      '  "x": {',
+      '    "tweets": [',
+      '      { "author": "显示名", "handle": "@handle", "body": "推文正文（≤140字）", "zh": "非中文内容的中文译文（中文原文留空）", "likes": 128, "retweets": 12, "replies": [ { "author": "@someone", "body": "回复", "zh": "", "likes": 2 } ], "refs": [ { "platform": "lofter", "title": "对应的 LOFTER 作品标题" } ], "imagePrompt": "" }',
+      '    ]',
+      '  }'
+    );
+  }
   const schema = [
     '{',
     '  "title": "本' + unit + '标题（4~12字）",',
@@ -782,7 +807,8 @@ function buildPrompt(o) {
     '  ],',
     '  "posts": [',
     '    { "board": "' + boards[0] + '", "persona": "p_radish_01", "author": "论坛ID", "badge": "铁粉5", "title": "帖子标题", "body": "帖子正文", "anchor": "第3页 背景招牌", "likes": 128, "tag": "", "location": "广东", "replies": [ { "author": "回复者ID", "persona": "p_radish_03", "body": "回复内容", "likes": 8 } ] }',
-    '  ]',
+    '  ]' + (extraSchema.length ? ',' : ''),
+    ...extraSchema,
     '}',
   ].filter(Boolean).join('\n');
 
@@ -834,7 +860,30 @@ function buildPrompt(o) {
     '【萝卜王论坛】',
     '· 论坛有 6 个分区：' + boards.join(' / ') + '。每条帖子的 board 必须从这 6 个里选一个。',
     '· 语气：贴吧 / NGA / 豆瓣小组混合体——有认真考据的、有吵架的、有钓鱼的、有发疯的、有只看不说话的；短帖居多。',
-    '· 允许：错别字、缩写、括号吐槽「（）」、连打问号、emoji、复读、跑题水帖、0 回复帖。不要每条都在分析剧情，不要每条都礼貌客观。',
+    '· 允许：错别字、缩写、括号吐槽「（）」、连打问号、emoji、复读、跑题水帖、0 回复帖。不要每条都在分析剧情，不要每条都礼貌客观。'
+  );
+  if (hasLofter) {
+    lines.push(
+      '',
+      '【LOFTER · 同人社区】',
+      '· 语气：同人创作者聚集地，比论坛温和，常用「太太」「产粮」「磕到了」「劳斯」「蹲一个」「好会画」，标题带 CP 名 / 作品名标签。',
+      '· 生成 lofter.posts 3~5 条：至少 1 条同人图（type="art"，imagePrompt 写英文画面标签：人物、服装、动作、场景、光线；不要写真实画师 / 真实作品名）和 1~2 条同人文片段（type="text"）。',
+      '· 同人图正文写图说明；同人文正文≤300字，只能改编已公开剧情。每条带 2~4 个 tags（带 # 号）和 0~3 条 comments（「好会画」「蹲后续」「求原图」）。',
+      '· 信息边界同样适用：同人创作不能把未揭晓的设定、真实身份写进去。'
+    );
+  }
+  if (hasX) {
+    lines.push(
+      '',
+      '【X · 实时时间线】',
+      '· 生成 x.tweets 6~10 条短推文（每条 body ≤140字）：粉丝发疯、画师发图预告、路人围观、营销号搬运、海外粉（日语 / 英语必须同时给 zh 中文译文；中文原文 zh 留空）。',
+      '· 每条有 author（显示名）和 handle（@英文ID），likes / retweets / replies（0~2 条回复，回复也可带 zh）。',
+      '· 允许带 refs：引用本话 LOFTER 的某条作品标题（platform:"lofter"）或萝卜王论坛帖子标题（platform:"radish"）；没有就留空数组。',
+      '· 画师发图或同人图推文可填 imagePrompt（英文画面标签），其余留空。',
+      '· X 语气更短更碎片：一句话、玩梗、转发体、英文缩写（LMAO、fr、ngl），不要长评。'
+    );
+  }
+  lines.push(
     '',
     '【生成要求】',
     '1. 先提炼：标题（4~12字）、一句话梗概（≤40字）、3个高光场面、结尾悬念（≤30字）、责编寄语（≤20字，平台责编口吻，如「本周王冠值暴涨，责编建议趁热加更！」）。',
@@ -854,6 +903,7 @@ function buildPrompt(o) {
     '6. 内容必须紧扣本' + unit + '剧情与角色；不要编造本作没有的设定；不要出现真实作品名（玩梗最多 1 处）。',
     '7. 不要重复往期的帖子标题与 ID。',
     o.needRivals ? '8. 同时给出 rivals：5~9 部同平台其它作品的虚构信息（作品名、类型、作者笔名、本期王冠值 crownPoints 1~100），用来填满王冠战榜单；不要用真实作品名。' : '',
+    extraSchema.length ? '9. 跨平台引用：如果论坛帖 / 推文里提到「有太太画了同人图 / 写了同人文 / 推上有人发了」，给对应帖子加 refs: [{ "platform": "lofter" 或 "x", "title": "对应内容标题" }]（title 与 lofter / x 里的标题一致）；没有就省略 refs。' : '',
     '',
     '【活人感规则 · 尽量做到】',
     '· 长度分布：≥40% 的帖子正文 ≤25 字；约 30% 是 26~80 字；约 20% 是 81~200 字；最多 2 条长帖（200~400 字，只给考据党/长评）。回复大多 ≤20 字。',
@@ -1056,6 +1106,88 @@ function normalizePost(p, i, boards) {
   return out;
 }
 
+// ---------- LOFTER / X 平台内容归一化 ----------
+function normalizeLofterPost(p, i, no) {
+  if (!p) return null;
+  if (typeof p === 'string') p = { body: p };
+  if (typeof p !== 'object') return null;
+  const body = str(p.body || p.content || p.text, '');
+  const title = str(p.title || p.subject, '');
+  if (!body && !title) return null;
+  const imagePrompt = str(p.imagePrompt || p.image_prompt, '');
+  const type = (str(p.type, '').toLowerCase() === 'art' || (!str(p.type, '') && imagePrompt)) ? 'art' : 'text';
+  const out = {
+    id: 'lofter_c' + no + '_' + (i + 1),
+    type: type,
+    title: title || body.slice(0, 20),
+    body: body.length > 800 ? body.slice(0, 800) + '…' : body,
+    author: str(p.author || p.name || p.user, '匿名太太' + (i + 1)),
+    tags: arr(p.tags).map(t => '#' + str(t, '').replace(/^#+|#+$/g, '') + '#').filter(t => t.length > 2).slice(0, 5),
+    likes: Math.max(0, Math.round(num(p.likes || p.like || p.hearts, randInt(20, 600)))),
+    comments: arr(p.comments || p.replies).map((c, j) => {
+      if (!c || typeof c !== 'object') return null;
+      const cb = str(c.body || c.text, '');
+      if (!cb) return null;
+      return { author: str(c.author || c.name, '路人' + (j + 1)), body: cb.slice(0, 120), likes: Math.max(0, Math.round(num(c.likes, 0))), zh: str(c.zh, '') };
+    }).filter(Boolean).slice(0, 4),
+    imagePrompt: imagePrompt,
+  };
+  if (p.zh) out.zh = str(p.zh, '');
+  if (p.refs && Array.isArray(p.refs)) out.refs = p.refs;
+  return out;
+}
+
+function normalizeLofter(raw, no) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const list = Array.isArray(src) ? src : src.posts;
+  return { posts: arr(list).map((p, i) => normalizeLofterPost(p, i, no)).filter(Boolean).slice(0, 6) };
+}
+
+function normalizeTweetReply(r, j) {
+  if (!r || typeof r !== 'object') return null;
+  const body = str(r.body || r.text, '');
+  if (!body) return null;
+  let handle = str(r.author || r.handle || r.name, '路人' + (j + 1));
+  if (handle.charAt(0) !== '@') handle = '@' + handle.replace(/^@+/, '');
+  return { author: handle, body: body.slice(0, 140), zh: str(r.zh, ''), likes: Math.max(0, Math.round(num(r.likes, 0))) };
+}
+
+function normalizeTweet(t, i, no) {
+  if (!t) return null;
+  if (typeof t === 'string') t = { body: t };
+  if (typeof t !== 'object') return null;
+  const body = str(t.body || t.text || t.content, '');
+  if (!body) return null;
+  let handle = str(t.handle || t.username || t.author || ('user' + (i + 1)), 'user' + (i + 1));
+  if (handle.charAt(0) !== '@') handle = '@' + handle.replace(/^@+/, '');
+  const out = {
+    id: 'x_c' + no + '_' + (i + 1),
+    author: str(t.author || t.name, handle.replace(/^@/, '')),
+    handle: handle,
+    body: body.length > 280 ? body.slice(0, 280) + '…' : body,
+    zh: str(t.zh, ''),
+    likes: Math.max(0, Math.round(num(t.likes || t.like, randInt(5, 2000)))),
+    retweets: Math.max(0, Math.round(num(t.retweets || t.retweet || t.rts, randInt(0, 300)))),
+    replies: arr(t.replies).map(normalizeTweetReply).filter(Boolean).slice(0, 4),
+    refs: arr(t.refs).map(r => {
+      if (typeof r === 'string') return { platform: '', title: r };
+      if (!r || typeof r !== 'object') return null;
+      const title = str(r.title || r.name, '');
+      if (!title) return null;
+      return { platform: str(r.platform, '').toLowerCase(), title: title.slice(0, 60) };
+    }).filter(Boolean).slice(0, 3),
+    imagePrompt: str(t.imagePrompt || t.image_prompt, ''),
+    time: str(t.time, ''),
+  };
+  return out;
+}
+
+function normalizeX(raw, no) {
+  const src = (raw && typeof raw === 'object') ? raw : {};
+  const list = Array.isArray(src) ? src : src.tweets;
+  return { tweets: arr(list).map((t, i) => normalizeTweet(t, i, no)).filter(Boolean).slice(0, 12) };
+}
+
 function normalizeChapter(data, no, opt) {
   let src = (data && typeof data === 'object') ? data : {};
   if (src.chapter && typeof src.chapter === 'object') {
@@ -1075,6 +1207,10 @@ function normalizeChapter(data, no, opt) {
   const posts = arr(src.posts).map((p, i) => normalizePost(p, i, wt.boards)).filter(Boolean).slice(0, 16)
     .map((p, i) => { p.id = 'radish_c' + no + '_' + (i + 1); return p; });
   const danmaku = arr(src.danmaku).map(normalizeDanmaku).filter(Boolean).slice(0, 26);
+  const plats = opt.platforms || {};
+  const platforms = { radish: { posts: posts } };
+  if (plats.lofter) platforms.lofter = normalizeLofter(src.lofter, no);
+  if (plats.x) platforms.x = normalizeX(src.x, no);
 
   return {
     no: no,
@@ -1087,7 +1223,7 @@ function normalizeChapter(data, no, opt) {
     stats: { crownVotes: crownVotes, rank: rank, crownPoints: crownPoints, delta: delta, streak: 0, crownTitle: crownTitleOf(rank) },
     trending: arr(src.trending).map(x => str(x, '')).filter(Boolean).slice(0, 6),
     danmaku: danmaku,
-    platforms: { radish: { posts: posts } },
+    platforms: platforms,
     auto: !!opt.auto,
     note: str(opt.note, ''),
     at: Date.now(),
@@ -1333,6 +1469,7 @@ async function runUpdate(opt) {
       .map(c => '第' + c.no + '话《' + c.title + '》');
 
     const lx = lxOf(st);
+    const plats = { lofter: !!settings.platforms.lofter, x: !!settings.platforms.x };
     const digest = castDigest(st, 'radish');
     const needRivals = !arr(st.rivals).length;
     let lexicon = '';
@@ -1350,12 +1487,13 @@ async function runUpdate(opt) {
       needRivals: needRivals,
       lexicon: lexicon,
       examples: FEW_SHOT_EXAMPLES.join('\n'),
+      platforms: plats,
     });
 
     notify('info', '《' + title + '》第' + no + lx.unit + '开始印刷…');
     const raw = await callLLM(prompt);
     const data = parseJSONLoose(raw);
-    const chapter = normalizeChapter(data, no, Object.assign({}, opt, { profile: profileOf(st) }));
+    const chapter = normalizeChapter(data, no, Object.assign({}, opt, { profile: profileOf(st), platforms: plats }));
     // 王冠战：连冠（卫冕）与头衔
     const prevCh = st.chapters.filter(c => c.no !== no).sort((a, b) => b.no - a.no)[0];
     if (chapter.stats.rank === 1) {
@@ -1477,6 +1615,11 @@ const ui = {
   tab: 'chapter',
   board: 'all',
   radishView: 'forum',
+  communityPf: 'radish',
+  zhOpen: {},
+  imgBusy: {},
+  imgErr: {},
+  highlightId: '',
   viewNo: null,
   busy: false,
   error: '',
@@ -1917,6 +2060,13 @@ function renderBody() {
   html += tab.render(st);
   el.innerHTML = html;
 
+  if (ui.highlightId) {
+    const hl = el.querySelector('.jr-hl');
+    if (hl && typeof hl.scrollIntoView === 'function') {
+      try { hl.scrollIntoView({ block: 'center' }); } catch (e) { /* ignore */ }
+    }
+  }
+
   if (tab.id === 'danmaku' && settings.danmakuAnim) {
     const c = currentChapter(st);
     const list = (c && c.danmaku) || [];
@@ -2082,7 +2232,7 @@ function viewForum(st) {
   }
 
   filtered.forEach((p, idx) => {
-    html += renderPost(p, idx);
+    html += renderPost(p, idx, c);
   });
   return html;
 }
@@ -2213,10 +2363,255 @@ function viewCrownBoard(st) {
   return html;
 }
 
-function renderPost(p) {
+// ============================================================
+// 社区页：平台 chips + LOFTER / X + 译文 + 跨平台链接 + 生图
+// ============================================================
+function platformName(id) {
+  const p = PLATFORMS.filter(x => x.id === id)[0];
+  return p ? p.name : id;
+}
+
+function platformEnabled(id) {
+  return id === 'radish' || !!(settings.platforms && settings.platforms[id]);
+}
+
+function communityPlatforms() {
+  return PLATFORMS.filter(p => p.status === 'ready' && (p.locked || (settings.platforms && settings.platforms[p.id]))).map(p => p.id);
+}
+
+function chapterPlatformItems(c, pf) {
+  if (!c || !c.platforms) return [];
+  if (pf === 'radish') return radishPosts(c);
+  if (pf === 'lofter') return arr(c.platforms.lofter && c.platforms.lofter.posts);
+  if (pf === 'x') return arr(c.platforms.x && c.platforms.x.tweets);
+  return [];
+}
+
+function viewCommunity(st) {
+  const list = communityPlatforms();
+  if (list.indexOf(ui.communityPf) < 0) ui.communityPf = 'radish';
+  let html = '<div class="jr-pf-chips">';
+  PLATFORMS.forEach(p => {
+    if (list.indexOf(p.id) < 0) return;
+    html += '<button class="jr-pf-chip' + (ui.communityPf === p.id ? ' active' : '') + '" data-cpf="' + p.id + '" style="--jr-pf-c:' + esc(p.color) + '">' + esc(p.name) + '</button>';
+  });
+  html += '</div>';
+  if (ui.communityPf === 'lofter') html += viewLofter(st);
+  else if (ui.communityPf === 'x') html += viewX(st);
+  else html += viewRadish(st);
+  return html;
+}
+
+// ---------- 译文（同步生成，点「译」展开，不额外调 AI） ----------
+function hasZh(it) {
+  return !!(it && str(it.zh, ''));
+}
+function zhOpenOf(key) {
+  return ui.zhOpen[key] !== undefined ? !!ui.zhOpen[key] : !!settings.showTranslationDefault;
+}
+function zhHTML(it, key) {
+  if (!hasZh(it)) return '';
+  const open = zhOpenOf(key);
+  return '<div class="jr-tr"><button class="jr-tr-btn" data-act="toggle-zh" data-zhkey="' + esc(key) + '">' + (open ? '收起译文' : '译') + '</button>' +
+    '<div class="jr-zh' + (open ? ' open' : '') + '">' + escBr(it.zh) + '</div></div>';
+}
+
+// ---------- 跨平台链接（默认关；开启后把 refs 解析成可点击跳转的链接） ----------
+function resolveRefs(c, item) {
+  const out = [];
+  arr(item && item.refs).forEach(r => {
+    const pf = str(r && r.platform, '').toLowerCase();
+    const title = str(r && r.title, '');
+    if (!title) return;
+    const cands = pf ? [pf] : ['radish', 'lofter', 'x'];
+    for (let k = 0; k < cands.length; k++) {
+      const p = cands[k];
+      if (!platformEnabled(p)) continue;
+      const items = chapterPlatformItems(c, p);
+      const hit = items.filter(it => {
+        const t = str(it.title, '') || str(it.body, '');
+        if (!t) return false;
+        return t === title || t.indexOf(title) >= 0 || (t.length >= 8 && title.indexOf(t.slice(0, 8)) >= 0);
+      })[0];
+      if (hit && hit.id) {
+        const nm = str(hit.title, '') || str(hit.body, '').slice(0, 14);
+        out.push({ platform: p, id: hit.id, label: platformName(p) + '《' + nm + '》' });
+        return;
+      }
+    }
+  });
+  return out;
+}
+function linksHTML(c, item) {
+  if (!settings.crossLinks || !c) return '';
+  const links = resolveRefs(c, item);
+  if (!links.length) return '';
+  return '<div class="jr-xlinks">' + links.map(l =>
+    '<button class="jr-xlink" data-act="jump-link" data-pf="' + esc(l.platform) + '" data-id="' + esc(l.id) + '" data-no="' + c.no + '">🔗 ' + esc(l.label) + '</button>'
+  ).join('') + '</div>';
+}
+
+// ---------- 同人图 / 配图（占位块 → 点「查看图片」调一次生图 API → 缓存进章节数据） ----------
+function mediaKey(platform, id) {
+  return platform + ':' + id;
+}
+function findMediaItem(c, platform, id) {
+  return chapterPlatformItems(c, platform).filter(it => it.id === id)[0] || null;
+}
+function artHTML(c, platform, item) {
+  const key = mediaKey(platform, item.id);
+  if (item.imageData) {
+    return '<div class="jr-art jr-art-imgwrap" data-item-id="' + esc(item.id) + '"><img class="jr-art-img" data-act="open-img" data-src="' + esc(item.imageData) + '" src="' + esc(item.imageData) + '" alt="' + (platform === 'lofter' ? '同人图' : '配图') + '"></div>';
+  }
+  const busy = !!ui.imgBusy[key];
+  const err = ui.imgErr[key] || '';
+  const can = !!(settings.imageGen && settings.imageGen.enabled);
+  let h = '<div class="jr-art jr-art-ph" data-item-id="' + esc(item.id) + '">';
+  h += '<div class="jr-art-ph-icon">🖼</div>';
+  h += '<div class="jr-art-ph-text">' + (platform === 'lofter' ? '同人图' : '配图') + (can ? '' : '（未启用图片生成 API）') + '</div>';
+  if (item.imagePrompt) h += '<div class="jr-art-ph-prompt">' + esc(item.imagePrompt) + '</div>';
+  if (can) {
+    h += '<button class="jr-btn jr-mini" data-act="gen-image" data-pf="' + esc(platform) + '" data-id="' + esc(item.id) + '" data-no="' + c.no + '"' + (busy ? ' disabled' : '') + '>' + (busy ? '生成中…' : '查看图片（生成）') + '</button>';
+  }
+  if (err) h += '<div class="jr-art-err">' + esc(err) + '</div>';
+  h += '</div>';
+  return h;
+}
+
+let lightboxEl = null;
+function closeLightbox() {
+  if (lightboxEl && lightboxEl.parentNode) lightboxEl.parentNode.removeChild(lightboxEl);
+  lightboxEl = null;
+}
+function openLightbox(src) {
+  closeLightbox();
+  const el = document.createElement('div');
+  el.className = 'jr-lightbox';
+  el.innerHTML = '<img src="' + esc(src) + '" alt=""><div class="jr-lightbox-tip">点击任意处关闭</div>';
+  el.addEventListener('click', closeLightbox);
+  document.body.appendChild(el);
+  lightboxEl = el;
+}
+
+async function genImage(platform, id, no) {
+  const st = state || loadState();
+  const c = st && arr(st.chapters).filter(x => x.no === no)[0];
+  const item = findMediaItem(c, platform, id);
+  if (!item) return;
+  const key = mediaKey(platform, id);
+  if (ui.imgBusy[key]) return;
+  const cfg = settings.imageGen || {};
+  if (!cfg.enabled) { notify('warning', '先在平台管理页启用图片生成'); return; }
+  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
+  if (!base) { ui.imgErr[key] = '还没有填写接口地址（Base URL）'; render(); return; }
+  if (!item.imagePrompt) { ui.imgErr[key] = '这条内容没有 imagePrompt，无法生成'; render(); return; }
+  const prompt = buildImagePrompt(item.imagePrompt, cfg);
+  const apiKey = loadImageKey();
+  ui.imgBusy[key] = true;
+  ui.imgErr[key] = '';
+  render();
+  try {
+    const res = await fetch(base + '/images/generations', {
+      method: 'POST',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+      body: JSON.stringify({ model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024', response_format: 'b64_json' }),
+    });
+    if (!res.ok) {
+      let msg = '';
+      try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
+      throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    }
+    const j = await res.json();
+    const d = j && j.data && j.data[0];
+    let src = '';
+    if (d && d.b64_json) src = 'data:image/png;base64,' + d.b64_json;
+    else if (d && d.url) src = d.url;
+    if (!src) throw new Error('接口没有返回图片数据');
+    item.imageData = src;
+    item.imagePromptUsed = prompt;
+    item.imageAt = Date.now();
+    saveState(st);
+    state = st;
+  } catch (err) {
+    ui.imgErr[key] = (err && err.message) ? err.message : String(err);
+    notify('error', '图片生成失败：' + ui.imgErr[key]);
+  } finally {
+    delete ui.imgBusy[key];
+    render();
+  }
+}
+
+// ---------- LOFTER 视图 ----------
+function viewLofter(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const lx = lxOf(st);
+  const data = c.platforms && c.platforms.lofter;
+  const posts = arr(data && data.posts);
+  let html = '<div class="jr-forum-head"><b style="color:#00b96b">LOFTER</b><span class="jr-dim">同人社区 · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 LOFTER 内容：需要在平台管理页启用 LOFTER 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
+  if (!posts.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' LOFTER 上没有新内容。</div>';
+  posts.forEach(p => {
+    const hl = ui.highlightId && ui.highlightId === p.id ? ' jr-hl' : '';
+    html += '<article class="jr-lf-card' + hl + '" data-item-id="' + esc(p.id) + '">';
+    html += '  <div class="jr-lf-head"><span class="jr-avatar" style="background:' + avatarColor(p.author) + '">' + avatarOf(p.author) + '</span>' +
+      '<div class="jr-lf-who"><div class="jr-author">' + esc(p.author) + '</div><div class="jr-post-sub">' + (p.type === 'art' ? '同人图' : '同人文') + ' · ❤ ' + fmtLikes(p.likes) + '</div></div></div>';
+    html += '  <h3 class="jr-lf-title">' + esc(p.title) + '</h3>';
+    if (p.type === 'art') html += artHTML(c, 'lofter', p);
+    if (p.body) html += '  <div class="jr-lf-body">' + escBr(p.body) + '</div>';
+    if (p.tags && p.tags.length) html += '  <div class="jr-tags">' + p.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
+    html += zhHTML(p, 'lofter:' + p.id);
+    html += linksHTML(c, p);
+    if (p.comments && p.comments.length) {
+      html += '  <details class="jr-replies"><summary>查看 ' + p.comments.length + ' 条评论</summary>';
+      p.comments.forEach((cm, j) => {
+        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span><span class="jr-reply-like">❤ ' + fmtLikes(cm.likes) + '</span>' + zhHTML(cm, 'lofter:' + p.id + ':c' + j) + '</div>';
+      });
+      html += '  </details>';
+    }
+    html += '</article>';
+  });
+  return html;
+}
+
+// ---------- X 视图 ----------
+function viewX(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const lx = lxOf(st);
+  const data = c.platforms && c.platforms.x;
+  const tweets = arr(data && data.tweets);
+  let html = '<div class="jr-forum-head"><b style="color:#111">X</b><span class="jr-dim">实时时间线 · 《' + esc(currentTitle(st)) + '》第' + c.no + esc(lx.unit) + '</span></div>';
+  if (!data) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + '还没有 X 内容：需要在平台管理页启用 X 后，重新更新或重roll本' + esc(lx.unit) + '。</div>';
+  if (!tweets.length) return html + '<div class="jr-dim jr-pad">本' + esc(lx.unit) + ' X 上没有人讨论。</div>';
+  tweets.forEach(t => {
+    const hl = ui.highlightId && ui.highlightId === t.id ? ' jr-hl' : '';
+    html += '<article class="jr-x-card' + hl + '" data-item-id="' + esc(t.id) + '">';
+    html += '  <div class="jr-x-head"><span class="jr-avatar" style="background:' + avatarColor(t.author) + '">' + avatarOf(t.author) + '</span>' +
+      '<div class="jr-x-who"><div><b class="jr-x-name">' + esc(t.author) + '</b> <span class="jr-x-handle">' + esc(t.handle) + '</span></div>' +
+      '<div class="jr-post-sub">' + (t.time ? esc(t.time) + ' · ' : '') + 'X</div></div></div>';
+    html += '  <div class="jr-x-body">' + escBr(t.body) + '</div>';
+    html += zhHTML(t, 'x:' + t.id);
+    if (t.imagePrompt) html += artHTML(c, 'x', t);
+    html += '  <div class="jr-x-actions"><span>💬 ' + fmtLikes(t.replies ? t.replies.length : 0) + '</span><span>🔁 ' + fmtLikes(t.retweets) + '</span><span>❤ ' + fmtLikes(t.likes) + '</span></div>';
+    html += linksHTML(c, t);
+    if (t.replies && t.replies.length) {
+      html += '  <details class="jr-replies"><summary>查看 ' + t.replies.length + ' 条回复</summary>';
+      t.replies.forEach((r, j) => {
+        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(r.author) + '</span><span class="jr-reply-body">' + escBr(r.body) + '</span><span class="jr-reply-like">❤ ' + fmtLikes(r.likes) + '</span>' + zhHTML(r, 'x:' + t.id + ':r' + j) + '</div>';
+      });
+      html += '  </details>';
+    }
+    html += '</article>';
+  });
+  return html;
+}
+
+function renderPost(p, idx, c) {
   const color = boardColor(p.board);
   const hot = p.likes >= 600;
-  let html = '<article class="jr-post" style="border-left-color:' + color + '">';
+  const hl = ui.highlightId && p.id && ui.highlightId === p.id ? ' jr-hl' : '';
+  let html = '<article class="jr-post' + hl + '"' + (p.id ? ' data-item-id="' + esc(p.id) + '"' : '') + ' style="border-left-color:' + color + '">';
   html += '  <div class="jr-post-head">';
   html += '    <span class="jr-avatar" style="background:' + avatarColor(p.author) + '">' + avatarOf(p.author) + '</span>';
   html += '    <div class="jr-post-who"><div class="jr-author">@' + esc(p.author) + '</div>' +
@@ -2225,6 +2620,7 @@ function renderPost(p) {
   html += '  </div>';
   html += '  <h3 class="jr-post-title">' + esc(p.title) + '</h3>';
   if (p.body) html += '  <div class="jr-post-body">' + escBr(p.body) + '</div>';
+  if (c) html += linksHTML(c, p);
   if (p.replies && p.replies.length) {
     html += '  <details class="jr-replies"><summary>查看 ' + p.replies.length + ' 条回复</summary>';
     p.replies.forEach(r => {
@@ -2384,7 +2780,7 @@ function viewPlatforms() {
   // 1) 平台启用
   html += '<div class="jr-block">';
   html += '  <div class="jr-block-title">平台</div>';
-  html += '  <p class="jr-dim">默认只启用「萝卜王」。其他平台按需在这里打开：打开后，下一话更新时会一并生成该平台的内容（已更新过的话可在之后版本单独补生成）。</p>';
+  html += '  <p class="jr-dim">默认只启用「萝卜王」。其他平台按需在这里打开：打开后，下一话更新时会一并生成该平台的内容（已更新的旧话不会补生成，可在本话页重roll）。</p>';
   PLATFORMS.forEach(p => {
     const on = p.locked ? true : !!settings.platforms[p.id];
     const badge = p.locked ? '<span class="jr-badge on">固定启用</span>'
@@ -2471,7 +2867,7 @@ const PAGES = {
 const TABS = [
   { id: 'chapter', label: '本话', render: viewChapter },
   { id: 'danmaku', label: '弹幕', render: viewDanmaku },
-  { id: 'forum', label: '论坛', render: viewRadish },
+  { id: 'forum', label: '社区', render: viewCommunity },
   { id: 'stats', label: '数据', render: viewStats },
   { id: 'settings', label: '设置', render: viewSettings },
 ];
@@ -2496,9 +2892,19 @@ function onRootClick(e) {
     return;
   }
 
+  const cpfBtn = e.target.closest('[data-cpf]');
+  if (cpfBtn && root.contains(cpfBtn)) {
+    ui.communityPf = cpfBtn.getAttribute('data-cpf') || 'radish';
+    ui.highlightId = '';
+    ui.tab = 'forum';
+    render();
+    return;
+  }
+
   const rviewBtn = e.target.closest('[data-rview]');
   if (rviewBtn && root.contains(rviewBtn)) {
     ui.radishView = rviewBtn.getAttribute('data-rview') || 'forum';
+    ui.communityPf = 'radish';
     if (ui.tab !== 'forum') ui.tab = 'forum';
     render();
     return;
@@ -2543,6 +2949,24 @@ function onRootClick(e) {
   } else if (act === 'play-dm') {
     const c = currentChapter(state);
     playDanmaku(c ? c.danmaku : []);
+  } else if (act === 'toggle-zh') {
+    const key = el.getAttribute('data-zhkey') || '';
+    ui.zhOpen[key] = !zhOpenOf(key);
+    render();
+  } else if (act === 'jump-link') {
+    const pf = el.getAttribute('data-pf') || 'radish';
+    const id = el.getAttribute('data-id') || '';
+    const no = num(el.getAttribute('data-no'), null);
+    if (no) ui.viewNo = no;
+    ui.tab = 'forum';
+    ui.communityPf = pf;
+    if (pf === 'radish') ui.radishView = 'forum';
+    ui.highlightId = id;
+    render();
+  } else if (act === 'gen-image') {
+    genImage(el.getAttribute('data-pf') || '', el.getAttribute('data-id') || '', num(el.getAttribute('data-no'), 0));
+  } else if (act === 'open-img') {
+    openLightbox(el.getAttribute('data-src') || '');
   } else if (act === 'open-chapter') {
     ui.viewNo = num(el.getAttribute('data-no'), null);
     ui.tab = 'chapter';
@@ -2808,7 +3232,8 @@ function openSetupModal(onDone) {
     workType: WORK_TYPES[prof.workType] ? prof.workType : 'comic',
     genres: arr(prof.genres).slice(0, 6),
     heat: HEATS[prof.heat] ? prof.heat : 'normal',
-    platforms: Object.assign({}, defaultPlatforms(), prof.platforms || {}, { radish: true }),
+    // 以平台管理页的实时开关为准（两处保持一致）
+    platforms: Object.assign({}, defaultPlatforms(), prof.platforms || {}, settings.platforms || {}, { radish: true }),
   };
 
   const mask = document.createElement('div');

@@ -492,3 +492,66 @@
 #jump-reader-hub-v2 .jr-qa-title { font-weight: 700; margin-bottom: 2px; }
 #jump-reader-hub-v2 .jr-qa ul { margin: 2px 0 4px; padding-left: 18px; }
 #jump-reader-hub-v2 .jr-qa li { line-height: 1.55; }
+
+/* ---------- v2.2.0 社区页平台 chips / LOFTER / X / 译文 / 跨平台链接 / 生图 ---------- */
+#jump-reader-hub-v2 .jr-pf-chips { display: flex; gap: 5px; flex-wrap: wrap; margin: 0 0 8px; }
+#jump-reader-hub-v2 .jr-pf-chip {
+  border: 1px solid #d8d2c4; background: #fff; color: #4a463c; border-radius: 999px;
+  padding: 2px 12px; font-size: 12px; font-family: inherit; cursor: pointer; line-height: 1.6;
+}
+#jump-reader-hub-v2 .jr-pf-chip.active { background: var(--jr-pf-c, #ff6a00); color: #fff; border-color: var(--jr-pf-c, #ff6a00); font-weight: 700; }
+
+#jump-reader-hub-v2 .jr-lf-card, #jump-reader-hub-v2 .jr-x-card {
+  background: #fff; border: 1px solid #e2dac8; border-radius: 8px; padding: 8px 10px; margin: 6px 0;
+}
+#jump-reader-hub-v2 .jr-lf-card { border-left: 4px solid #00b96b; }
+#jump-reader-hub-v2 .jr-x-card { border-left: 4px solid #111; }
+#jump-reader-hub-v2 .jr-lf-head, #jump-reader-hub-v2 .jr-x-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+#jump-reader-hub-v2 .jr-lf-title { margin: 2px 0 4px; font-size: 14px; color: #2b2a26; }
+#jump-reader-hub-v2 .jr-lf-body, #jump-reader-hub-v2 .jr-x-body { font-size: 12px; line-height: 1.65; color: #3d3a33; white-space: pre-wrap; word-break: break-word; }
+#jump-reader-hub-v2 .jr-x-name { font-size: 13px; color: #2b2a26; }
+#jump-reader-hub-v2 .jr-x-handle { font-size: 11px; color: #8a8478; }
+#jump-reader-hub-v2 .jr-x-actions { display: flex; gap: 14px; font-size: 11px; color: #6b665b; margin-top: 5px; }
+
+#jump-reader-hub-v2 .jr-tr { margin-top: 4px; }
+#jump-reader-hub-v2 .jr-tr-btn {
+  border: 1px solid #c9d8e6; background: #f4f8fb; color: #2c4a63; border-radius: 999px;
+  padding: 0 8px; font-size: 10px; line-height: 17px; font-family: inherit; cursor: pointer;
+}
+#jump-reader-hub-v2 .jr-zh {
+  display: none; margin-top: 3px; padding: 4px 7px; font-size: 12px; line-height: 1.6;
+  color: #2c4a63; background: #f4f8fb; border-left: 3px solid #9fc0d9; border-radius: 0 6px 6px 0; white-space: pre-wrap; word-break: break-word;
+}
+#jump-reader-hub-v2 .jr-zh.open { display: block; }
+#jump-reader-hub-v2 .jr-reply .jr-tr { flex: 1 1 100%; }
+
+#jump-reader-hub-v2 .jr-xlinks { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+#jump-reader-hub-v2 .jr-xlink {
+  border: 1px dashed #d48806; background: #fff8e6; color: #8a5a00; border-radius: 6px;
+  padding: 1px 7px; font-size: 11px; font-family: inherit; cursor: pointer; line-height: 1.6; text-align: left;
+}
+#jump-reader-hub-v2 .jr-xlink:hover { background: #fdf1c8; }
+
+#jump-reader-hub-v2 .jr-art { margin: 6px 0; border-radius: 8px; overflow: hidden; }
+#jump-reader-hub-v2 .jr-art-ph {
+  border: 1px dashed #c9bfa8; background: #fbf6ea; padding: 10px 8px; text-align: center; font-size: 12px; color: #6b665b;
+}
+#jump-reader-hub-v2 .jr-art-ph-icon { font-size: 22px; line-height: 1.2; }
+#jump-reader-hub-v2 .jr-art-ph-text { margin: 2px 0 4px; }
+#jump-reader-hub-v2 .jr-art-ph-prompt { font-size: 10px; color: #8a8478; word-break: break-word; margin-bottom: 6px; }
+#jump-reader-hub-v2 .jr-art-err { margin-top: 4px; font-size: 11px; color: #c0392b; word-break: break-word; }
+#jump-reader-hub-v2 .jr-art-imgwrap { background: #f6f1e4; }
+#jump-reader-hub-v2 .jr-art-img { display: block; max-width: 100%; max-height: 360px; margin: 0 auto; cursor: zoom-in; }
+
+#jump-reader-hub-v2 .jr-hl { animation: jr-hl-pulse 1.6s ease-out 1; box-shadow: 0 0 0 2px #ff6a00, 0 0 12px rgba(255, 106, 0, .45); }
+@keyframes jr-hl-pulse {
+  0% { box-shadow: 0 0 0 6px rgba(255, 106, 0, .75), 0 0 20px rgba(255, 106, 0, .6); }
+  100% { box-shadow: 0 0 0 2px #ff6a00, 0 0 12px rgba(255, 106, 0, .45); }
+}
+
+.jr-lightbox {
+  position: fixed; inset: 0; z-index: 99999; background: rgba(0, 0, 0, .82);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; cursor: zoom-out; padding: 20px;
+}
+.jr-lightbox img { max-width: 92vw; max-height: 84vh; border-radius: 8px; box-shadow: 0 8px 40px rgba(0, 0, 0, .6); background: #fff; }
+.jr-lightbox-tip { color: #e6e0d2; font-size: 12px; }
