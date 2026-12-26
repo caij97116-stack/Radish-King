@@ -1,5 +1,5 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.3.0
+ * 读者反响 · SillyTavern 扩展  v2.4.0
  *
  * 是什么：
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
@@ -20,6 +20,9 @@
  *   v2.3.0（第 7 批）：AO3（英文同人档案馆：rating / warnings / category / tags / summary / 正文片段 /
  *     kudos·bookmarks·hits，带 zh 中文译文）+ Pixiv（插画 / 漫画 / 小说：日语标题·说明·片段 / tags /
  *     bookmarks·likes·views / illust 配图，带 zh 中文译文）；跨平台 refs 支持 ao3 / pixiv。
+ *   v2.4.0：解锁玩法——Pixiv 作品可带 R-18 确认（age）、密码保护（password，线索藏在作者主页简介
+ *     或另一篇的说明里，点作者名可打开作者主页）、合言葉（question）；AO3 Mature / Explicit 自动加
+ *     「Adult Content 确认」；每种锁都有「暴力解锁」按钮直接查看；解锁状态随章节保存。
  *     平台注册表见 PLATFORMS；默认只启用「萝卜王」，其他平台（LOFTER / AO3 / Pixiv / X）
  *     在「设置 → 平台管理」里按需开启。跨平台链接默认关闭，必须在平台管理页手动开启。
  *
@@ -34,7 +37,7 @@
 
 import { promptLexicon } from './lexicon.js';
 
-const VERSION = '2.3.0';
+const VERSION = '2.4.0';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';        // v2.0.0 的聊天数据键（只读兼容 / 迁移来源）
 const CHAT_KEY_V2 = 'radish_hub';          // v2.1.2 起的新键：萝卜王数据模型 v2
@@ -809,8 +812,9 @@ function buildPrompt(o) {
   if (hasPixiv) {
     extraBlocks.push([
       '  "pixiv": {',
+      '    "authors": [ { "name": "投稿者", "bio": "主页简介（可以藏密码，如：密码：rain2026）", "followers": 12000 } ],',
       '    "works": [',
-      '      { "title": "日本語タイトル", "author": "投稿者", "type": "illust | manga | novel", "tags": ["オリジナル", "漫画"], "caption": "日本語の説明文", "body": "漫画 / 小説の抜粋（日本語，≤200字）", "zh": "中文译文（标题 / 说明 / 片段，分行）", "bookmarks": 1200, "likes": 3400, "views": 18000, "imagePrompt": "1girl, ...（illust 时填）", "comments": [ { "author": "ID", "body": "コメント", "zh": "" } ], "refs": [] }',
+      '      { "title": "日本語タイトル", "author": "投稿者", "type": "illust | manga | novel", "tags": ["オリジナル", "漫画"], "caption": "日本語の説明文", "body": "漫画 / 小説の抜粋（日本語，≤200字）", "zh": "中文译文（标题 / 说明 / 片段，分行）", "bookmarks": 1200, "likes": 3400, "views": 18000, "imagePrompt": "1girl, ...（illust 时填）", "lock": null, "comments": [ { "author": "ID", "body": "コメント", "zh": "" } ], "refs": [] }',
       '    ]',
       '  }',
     ]);
@@ -922,6 +926,7 @@ function buildPrompt(o) {
       '· 至少 1 篇是 Fluff / Hurt/Comfort / Fix-It 之类的同人，1 篇可以是 Alternate Universe 或 Canon Divergence；只基于已公开剧情，不能写未揭晓的设定。',
       '· 每篇必须给 zh：把标题、summary、正文片段翻译成中文（用换行分隔，格式「标题：…\n摘要：…\n片段：…」）。comments 1~3 条，英文评论 zh 也给中文译文（中文评论 zh 留空）。',
       '· 数据：kudos（几十到几千）、bookmarks、hits（比 kudos 高一个数量级）。',
+      '· rating 为 Mature 或 Explicit 的作品会触发「Adult Content 确认」页（读者点 Continue 才能看），只给真正需要的那一篇用，不要每篇都 Mature / Explicit。',
       '· 可带 refs 引用本话 LOFTER / X / Pixiv 的内容标题，没有就留空数组。'
     );
   }
@@ -932,7 +937,12 @@ function buildPrompt(o) {
       '· 生成 pixiv.works 2~4 篇：title、caption、tags、comments 用日语，type 从 illust / manga / novel 里选；至少 1 篇 illust（填 imagePrompt：英文画面标签：人物、服装、动作、场景、光线，不要写真实画师 / 真实作品名）。',
       '· 每篇必须给 zh：把标题、说明、片段翻译成中文（用换行分隔，格式「标题：…\n说明：…\n片段：…」）。日语评论 zh 也给中文译文（中文评论 zh 留空）。',
       '· 数据：bookmarks、likes、views（views 最高，bookmarks 最低）。',
-      '· 只基于已公开剧情，不能写未揭晓的设定；可带 refs 引用本话 LOFTER / X / AO3 的内容标题，没有就留空数组。'
+      '· 只基于已公开剧情，不能写未揭晓的设定；可带 refs 引用本话 LOFTER / X / AO3 的内容标题，没有就留空数组。',
+      '· 解锁玩法（Pixiv 特色）：2~4 篇里安排 1~2 篇带 lock，其余 lock 填 null，不要每篇都锁。三种锁：',
+      '   - { "type": "age" }：R-18 / R-18G 作品，读者要确认「Yes, I\'m 18+」才能看（tags 里也可以带 "R-18"）。',
+      '   - { "type": "password", "hint": "提示（如：密码在作者主页简介里 / 密码在另一篇的说明里）", "answer": "短密码（如 rain2026）", "where": "profile" 或 "caption" }：answer 必须真的出现在该作者的 authors[].bio 里（where="profile"）或另一篇作品的 caption 里（where="caption"）。',
+      '   - { "type": "question", "question": "问题（日语或中文）", "answer": "简短答案" }：合言葉，答案要能从已公开正文里找到（如主角名字、招式名）。',
+      '· pixiv.authors 给出本话投稿者的主页信息：name 与 works 里的 author 完全一致，bio 是主页简介（可以写一点画师自介、接稿信息，密码线索就藏在里面），followers 是粉丝数。'
     );
   }
   lines.push(
@@ -1259,18 +1269,49 @@ function normalizeZhComments(raw, max) {
   }).filter(Boolean).slice(0, max || 4);
 }
 
+// 解锁机制：age（R-18 / 成人内容确认）/ password（密码保护，线索在作者主页或另一篇说明里）/ question（合言葉）
+function normalizeLock(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = str(raw.type, '').toLowerCase();
+  if (type === 'age' || type === 'r18' || type === 'r-18' || type === 'adult') {
+    return { type: 'age', label: str(raw.label, 'R-18') };
+  }
+  if (type === 'password') {
+    const answer = str(raw.answer || raw.password, '');
+    if (!answer) return null;
+    return {
+      type: 'password', label: 'パスワード保護',
+      hint: str(raw.hint, '密码在作者主页简介里'),
+      answer: answer.slice(0, 40),
+      where: str(raw.where, 'profile').toLowerCase() === 'caption' ? 'caption' : 'profile',
+    };
+  }
+  if (type === 'question') {
+    const answer = str(raw.answer, '');
+    if (!answer) return null;
+    return {
+      type: 'question', label: '合言葉',
+      question: str(raw.question, '合言葉を入力してください'),
+      hint: str(raw.hint, '答案在本话正文里'),
+      answer: answer.slice(0, 40),
+    };
+  }
+  return null;
+}
+
 function normalizeAo3Work(w, i, no) {
   if (!w || typeof w !== 'object') return null;
   const title = str(w.title || w.name, '');
   const summary = str(w.summary || w.desc, '');
   const body = str(w.body || w.excerpt || w.text, '');
   if (!title && !summary && !body) return null;
-  return {
+  const rating = str(w.rating, 'General');
+  const out = {
     id: 'ao3_c' + no + '_' + (i + 1),
     title: title || 'Untitled',
     author: str(w.author, 'Anonymous'),
     category: str(w.category, ''),
-    rating: str(w.rating, 'General'),
+    rating: rating,
     warnings: arr(w.warnings).map(x => str(x, '')).filter(Boolean).slice(0, 4),
     tags: arr(w.tags).map(x => str(x, '').replace(/^#+|#+$/g, '')).filter(Boolean).slice(0, 8),
     summary: summary.slice(0, 400),
@@ -1282,6 +1323,12 @@ function normalizeAo3Work(w, i, no) {
     comments: normalizeZhComments(w.comments, 3),
     refs: normalizeRefList(w.refs),
   };
+  // AO3 成人内容确认：Mature / Explicit 自动加一道 Continue 门
+  if (/mature|explicit/i.test(rating)) {
+    out.lock = { type: 'age', label: 'Adult Content' };
+    out.unlocked = false;
+  }
+  return out;
 }
 
 function normalizeAo3(raw, no) {
@@ -1298,13 +1345,18 @@ function normalizePixivWork(w, i, no) {
   if (!title && !caption && !body) return null;
   const imagePrompt = str(w.imagePrompt || w.image_prompt, '');
   let type = str(w.type, '').toLowerCase();
-  if (type !== 'manga' && type !== 'novel' && type !== 'illust') type = imagePrompt ? 'illust' : 'illust';
-  return {
+  if (type !== 'manga' && type !== 'novel' && type !== 'illust') type = 'illust';
+  const tags = arr(w.tags).map(x => str(x, '').replace(/^#+|#+$/g, '')).filter(Boolean).slice(0, 8);
+  let lock = normalizeLock(w.lock);
+  if (!lock && (w.r18 === true || w.r18 === 'true' || /r-?18/i.test(tags.join(' ')))) {
+    lock = { type: 'age', label: 'R-18' };
+  }
+  const out = {
     id: 'pixiv_c' + no + '_' + (i + 1),
     title: title || '無題',
     author: str(w.author, '名無し'),
     type: type,
-    tags: arr(w.tags).map(x => str(x, '').replace(/^#+|#+$/g, '')).filter(Boolean).slice(0, 8),
+    tags: tags,
     caption: caption.slice(0, 400),
     body: body.length > 1200 ? body.slice(0, 1200) + '…' : body,
     zh: str(w.zh, ''),
@@ -1315,12 +1367,51 @@ function normalizePixivWork(w, i, no) {
     comments: normalizeZhComments(w.comments, 4),
     refs: normalizeRefList(w.refs),
   };
+  if (lock) { out.lock = lock; out.unlocked = false; }
+  return out;
 }
 
 function normalizePixiv(raw, no) {
   const src = (raw && typeof raw === 'object') ? raw : {};
   const list = Array.isArray(src) ? src : src.works;
-  return { works: arr(list).map((w, i) => normalizePixivWork(w, i, no)).filter(Boolean).slice(0, 5) };
+  const works = arr(list).map((w, i) => normalizePixivWork(w, i, no)).filter(Boolean).slice(0, 5);
+  // 作者主页（bio 里可以藏密码线索）
+  const authors = [];
+  const byName = {};
+  arr(src.authors).forEach(a => {
+    if (!a || typeof a !== 'object') return;
+    const name = str(a.name, '');
+    if (!name || byName[name]) return;
+    const prof = { name: name, bio: str(a.bio, ''), followers: Math.max(0, Math.round(num(a.followers, randInt(200, 20000)))) };
+    authors.push(prof);
+    byName[name] = prof;
+  });
+  works.forEach(w => {
+    if (!byName[w.author]) {
+      const prof = { name: w.author, bio: '', followers: randInt(200, 20000) };
+      authors.push(prof);
+      byName[w.author] = prof;
+    }
+  });
+  // 保证密码线索真的能找到：where=profile → 写进作者主页简介；where=caption → 写进另一篇的说明
+  works.forEach(w => {
+    const lk = w.lock;
+    if (!lk || lk.type !== 'password') return;
+    const clue = '密码：' + lk.answer;
+    if (lk.where === 'caption') {
+      const other = works.filter(x => x !== w && !x.lock)[0] || works.filter(x => x !== w)[0];
+      if (other) {
+        if (other.caption.indexOf(lk.answer) < 0) other.caption = (other.caption ? other.caption + ' ' : '') + clue;
+      } else {
+        lk.where = 'profile';
+      }
+    }
+    if (lk.where !== 'caption') {
+      const a = byName[w.author];
+      if (a && a.bio.indexOf(lk.answer) < 0) a.bio = (a.bio ? a.bio + ' ' : '') + clue;
+    }
+  });
+  return { authors: authors.slice(0, 10), works: works };
 }
 
 function normalizeChapter(data, no, opt) {
@@ -1756,6 +1847,8 @@ const ui = {
   zhOpen: {},
   imgBusy: {},
   imgErr: {},
+  lockErr: {},
+  lockNo: {},
   highlightId: '',
   viewNo: null,
   busy: false,
@@ -2748,6 +2841,103 @@ function viewX(st) {
   return html;
 }
 
+// ---------- 解锁：R-18 / 成人内容确认 / 密码 / 合言葉 ----------
+function findLockItem(st, id) {
+  const c = currentChapter(st || state);
+  if (!c) return null;
+  const pool = chapterPlatformItems(c, 'pixiv').concat(chapterPlatformItems(c, 'ao3'));
+  return pool.filter(w => w.id === id)[0] || null;
+}
+
+function unlockedTag(w) {
+  if (!w || !w.lock || !w.unlocked) return '';
+  if (w.unlockedBy === 'brute') return '<span class="jr-unlocked-tag brute">🔓 暴力解锁</span>';
+  if (w.unlockedBy === 'answer') return '<span class="jr-unlocked-tag">🔓 解开了</span>';
+  return '<span class="jr-unlocked-tag">🔓 已确认</span>';
+}
+
+function lockHTML(c, w, platform) {
+  const lk = w.lock;
+  if (!lk) return '';
+  const id = w.id;
+  const err = ui.lockErr[id] || '';
+  const isAo3 = platform === 'ao3';
+  let h = '<div class="jr-lock" data-lock-id="' + esc(id) + '">';
+  if (lk.type === 'age') {
+    h += '<div class="jr-lock-icon">🔞</div>';
+    h += '<div class="jr-lock-title">' + (isAo3 ? 'This work could have adult content' : 'この作品は R-18 です') + '</div>';
+    h += '<div class="jr-lock-text">' + (isAo3 ? 'If you continue, you have agreed that you are willing to see such content.' : '18歳以上の方のみ閲覧できます。あなたは18歳以上ですか？') + '</div>';
+    if (ui.lockNo[id]) h += '<div class="jr-lock-no">已离开：你选择了「No」。（还是想看？可以点下面的暴力解锁）</div>';
+    h += '<div class="jr-lock-btns">';
+    h += '<button class="jr-btn jr-mini primary" data-act="lock-yes" data-id="' + esc(id) + '">' + (isAo3 ? 'Continue（继续）' : "Yes, I'm 18+（我已成年）") + '</button>';
+    if (!isAo3) h += '<button class="jr-btn jr-mini" data-act="lock-no" data-id="' + esc(id) + '">No（离开）</button>';
+    h += '</div>';
+  } else if (lk.type === 'password' || lk.type === 'question') {
+    h += '<div class="jr-lock-icon">' + (lk.type === 'password' ? '🔒' : '❓') + '</div>';
+    h += '<div class="jr-lock-title">' + (lk.type === 'password' ? 'この作品はパスワード保護されています' : '合言葉が必要です') + '</div>';
+    if (lk.type === 'question' && lk.question) h += '<div class="jr-lock-text">问题：' + esc(lk.question) + '</div>';
+    if (lk.hint) h += '<div class="jr-lock-hint">提示：' + esc(lk.hint) + '</div>';
+    h += '<div class="jr-lock-form"><input class="jr-input jr-lock-input" id="jr-lock-input-' + esc(id) + '" placeholder="' + (lk.type === 'password' ? '输入密码' : '输入答案') + '" autocomplete="off">' +
+      '<button class="jr-btn jr-mini primary" data-act="lock-submit" data-id="' + esc(id) + '">解锁</button></div>';
+    if (err) h += '<div class="jr-lock-err">' + esc(err) + '</div>';
+  }
+  h += '<div class="jr-lock-brute"><button class="jr-btn jr-mini danger-ghost" data-act="lock-brute" data-id="' + esc(id) + '">🔓 暴力解锁（不看题直接看）</button></div>';
+  h += '</div>';
+  return h;
+}
+
+function submitLock(id) {
+  const st = state || loadState();
+  const w = findLockItem(st, id);
+  if (!w || !w.lock) return;
+  const input = root && root.querySelector('#jr-lock-input-' + id);
+  const val = input ? String(input.value || '').trim() : '';
+  const ans = String(w.lock.answer || '').trim();
+  if (val && val.toLowerCase() === ans.toLowerCase()) {
+    w.unlocked = true;
+    w.unlockedBy = 'answer';
+    delete ui.lockErr[id];
+    saveState(st);
+    state = st;
+  } else {
+    ui.lockErr[id] = '不对，再想想。（提示：' + (w.lock.hint || '答案在本话正文里') + '）';
+  }
+  render();
+}
+
+let authorModalEl = null;
+function closeAuthorModal() {
+  if (authorModalEl && authorModalEl.parentNode) authorModalEl.parentNode.removeChild(authorModalEl);
+  authorModalEl = null;
+}
+function openAuthorModal(name) {
+  const st = state || loadState();
+  const c = currentChapter(st);
+  const data = c && c.platforms && c.platforms.pixiv;
+  const authors = arr(data && data.authors);
+  const a = authors.filter(x => x.name === name)[0] || { name: name, bio: '', followers: 0 };
+  const works = arr(data && data.works).filter(w => w.author === name);
+  closeAuthorModal();
+  const mask = document.createElement('div');
+  mask.id = 'jr-author-modal';
+  mask.className = 'jr-author-mask';
+  mask.innerHTML = '<div class="jr-author-card">' +
+    '<div class="jr-author-head"><span class="jr-avatar" style="background:' + avatarColor(a.name) + '">' + avatarOf(a.name) + '</span>' +
+    '<div class="jr-author-meta"><div class="jr-author-name">' + esc(a.name) + '</div><div class="jr-post-sub">Pixiv 投稿者 · 粉丝 ' + fmtLikes(a.followers) + ' · 本话投稿 ' + works.length + ' 篇</div></div>' +
+    '<button class="jr-btn jr-mini" data-act="close-author">关闭</button></div>' +
+    '<div class="jr-author-bio-title">主页简介</div>' +
+    '<div class="jr-author-bio">' + (a.bio ? escBr(a.bio) : '<span class="jr-dim">（这个人很懒，什么都没写）</span>') + '</div>' +
+    '<div class="jr-author-works">' + works.map(w => '<div class="jr-author-work"><span class="jr-ao3-chip">' + esc(w.type) + '</span> ' + esc(w.title) + (w.lock && !w.unlocked ? ' <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div>').join('') + '</div>' +
+    '</div>';
+  mask.addEventListener('click', ev => {
+    if (ev.target === mask) { closeAuthorModal(); return; }
+    const b = ev.target && ev.target.closest ? ev.target.closest('[data-act="close-author"]') : null;
+    if (b) closeAuthorModal();
+  });
+  document.body.appendChild(mask);
+  authorModalEl = mask;
+}
+
 // ---------- AO3 视图 ----------
 function viewAo3(st) {
   const c = currentChapter(st);
@@ -2768,17 +2958,22 @@ function viewAo3(st) {
       (w.category ? '<span class="jr-ao3-chip">' + esc(w.category) + '</span>' : '') +
       arr(w.warnings).map(x => '<span class="jr-ao3-chip warn">' + esc(x) + '</span>').join('') + '</div>';
     if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
-    if (w.summary) html += '  <div class="jr-ao3-summary"><b>Summary:</b> ' + escBr(w.summary) + '</div>';
-    if (w.body) html += '  <div class="jr-ao3-body">' + escBr(w.body) + '</div>';
-    html += zhHTML(w, 'ao3:' + w.id);
-    html += linksHTML(c, w);
-    html += '  <div class="jr-ao3-stats"><span>Kudos ' + fmtLikes(w.kudos) + '</span><span>Bookmarks ' + fmtLikes(w.bookmarks) + '</span><span>Hits ' + fmtLikes(w.hits) + '</span></div>';
-    if (w.comments && w.comments.length) {
-      html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条评论</summary>';
-      w.comments.forEach((cm, j) => {
-        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'ao3:' + w.id + ':c' + j) + '</div>';
-      });
-      html += '  </details>';
+    if (w.lock && !w.unlocked) {
+      html += lockHTML(c, w, 'ao3');
+    } else {
+      if (w.lock) html += '  <div class="jr-unlocked-row">' + unlockedTag(w) + '</div>';
+      if (w.summary) html += '  <div class="jr-ao3-summary"><b>Summary:</b> ' + escBr(w.summary) + '</div>';
+      if (w.body) html += '  <div class="jr-ao3-body">' + escBr(w.body) + '</div>';
+      html += zhHTML(w, 'ao3:' + w.id);
+      html += linksHTML(c, w);
+      html += '  <div class="jr-ao3-stats"><span>Kudos ' + fmtLikes(w.kudos) + '</span><span>Bookmarks ' + fmtLikes(w.bookmarks) + '</span><span>Hits ' + fmtLikes(w.hits) + '</span></div>';
+      if (w.comments && w.comments.length) {
+        html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条评论</summary>';
+        w.comments.forEach((cm, j) => {
+          html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'ao3:' + w.id + ':c' + j) + '</div>';
+        });
+        html += '  </details>';
+      }
     }
     html += '</article>';
   });
@@ -2800,21 +2995,28 @@ function viewPixiv(st) {
     const hl = ui.highlightId && ui.highlightId === w.id ? ' jr-hl' : '';
     html += '<article class="jr-px-card' + hl + '" data-item-id="' + esc(w.id) + '">';
     html += '  <div class="jr-px-head"><span class="jr-avatar" style="background:' + avatarColor(w.author) + '">' + avatarOf(w.author) + '</span>' +
-      '<div><div class="jr-author">' + esc(w.author) + '</div><div class="jr-post-sub">' + esc(typeLabel[w.type] || w.type) + '</div></div></div>';
-    if (w.type === 'illust' || w.imagePrompt) html += artHTML(c, 'pixiv', w);
+      '<div><div class="jr-author"><button class="jr-author-link" data-act="open-author" data-name="' + esc(w.author) + '" title="查看作者主页">' + esc(w.author) + '</button></div>' +
+      '<div class="jr-post-sub">' + esc(typeLabel[w.type] || w.type) + (w.lock ? ' · <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div></div></div>';
     html += '  <h3 class="jr-px-title">' + esc(w.title) + '</h3>';
-    if (w.caption) html += '  <div class="jr-px-caption">' + escBr(w.caption) + '</div>';
-    if (w.body) html += '  <div class="jr-px-body">' + escBr(w.body) + '</div>';
-    if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
-    html += zhHTML(w, 'pixiv:' + w.id);
-    html += linksHTML(c, w);
-    html += '  <div class="jr-px-stats"><span>🔖 ' + fmtLikes(w.bookmarks) + '</span><span>❤ ' + fmtLikes(w.likes) + '</span><span>👁 ' + fmtLikes(w.views) + '</span></div>';
-    if (w.comments && w.comments.length) {
-      html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条コメント</summary>';
-      w.comments.forEach((cm, j) => {
-        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'pixiv:' + w.id + ':c' + j) + '</div>';
-      });
-      html += '  </details>';
+    if (w.lock && !w.unlocked) {
+      if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
+      html += lockHTML(c, w, 'pixiv');
+    } else {
+      if (w.lock) html += '  <div class="jr-unlocked-row">' + unlockedTag(w) + '</div>';
+      if (w.type === 'illust' || w.imagePrompt) html += artHTML(c, 'pixiv', w);
+      if (w.caption) html += '  <div class="jr-px-caption">' + escBr(w.caption) + '</div>';
+      if (w.body) html += '  <div class="jr-px-body">' + escBr(w.body) + '</div>';
+      if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
+      html += zhHTML(w, 'pixiv:' + w.id);
+      html += linksHTML(c, w);
+      html += '  <div class="jr-px-stats"><span>🔖 ' + fmtLikes(w.bookmarks) + '</span><span>❤ ' + fmtLikes(w.likes) + '</span><span>👁 ' + fmtLikes(w.views) + '</span></div>';
+      if (w.comments && w.comments.length) {
+        html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条コメント</summary>';
+        w.comments.forEach((cm, j) => {
+          html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'pixiv:' + w.id + ':c' + j) + '</div>';
+        });
+        html += '  </details>';
+      }
     }
     html += '</article>';
   });
@@ -3093,6 +3295,7 @@ function bindPanel() {
   root.addEventListener('click', onRootClick);
   root.addEventListener('change', onRootChange);
   root.addEventListener('input', onRootInput);
+  root.addEventListener('keydown', onRootKeydown);
   root.addEventListener('focusin', syncPanelKeyboard);
   root.addEventListener('focusout', () => setTimeout(syncPanelKeyboard, 200));
   bindDrag();
@@ -3163,6 +3366,19 @@ function onRootClick(e) {
   } else if (act === 'play-dm') {
     const c = currentChapter(state);
     playDanmaku(c ? c.danmaku : []);
+  } else if (act === 'lock-yes') {
+    const w = findLockItem(state, el.getAttribute('data-id'));
+    if (w) { w.unlocked = true; w.unlockedBy = 'yes'; delete ui.lockNo[w.id]; saveState(state); render(); }
+  } else if (act === 'lock-no') {
+    ui.lockNo[el.getAttribute('data-id')] = true;
+    render();
+  } else if (act === 'lock-brute') {
+    const w = findLockItem(state, el.getAttribute('data-id'));
+    if (w) { w.unlocked = true; w.unlockedBy = 'brute'; saveState(state); render(); }
+  } else if (act === 'lock-submit') {
+    submitLock(el.getAttribute('data-id'));
+  } else if (act === 'open-author') {
+    openAuthorModal(el.getAttribute('data-name'));
   } else if (act === 'toggle-zh') {
     const key = el.getAttribute('data-zhkey') || '';
     ui.zhOpen[key] = !zhOpenOf(key);
@@ -3203,6 +3419,16 @@ function onRootClick(e) {
       render();
     }
   }
+}
+
+function onRootKeydown(e) {
+  if (e.key !== 'Enter') return;
+  const el = e.target;
+  if (!el || !el.classList || !el.classList.contains('jr-lock-input')) return;
+  const box = el.closest ? el.closest('.jr-lock') : null;
+  if (!box) return;
+  e.preventDefault();
+  submitLock(box.getAttribute('data-lock-id'));
 }
 
 function onRootInput(e) {
