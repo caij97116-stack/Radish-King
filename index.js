@@ -1,0 +1,2001 @@
+/**
+ * 读者反响 · SillyTavern 扩展  v2.0.0
+ *
+ * 是什么：
+ *   给「穿进少年JUMP漫画」类角色卡用的读者社区模拟器。
+ *   每更新一话，就根据最近的剧情生成这一话的标题、看点、弹幕、论坛帖、人气值和顺位。
+ *   本文件把原酒馆助手脚本 v1.1.3 的完整功能移植为酒馆官方扩展：
+ *     - 入口从「酒馆助手脚本栏」改为「输入框上方的开关」（#jr-entry-bar）
+ *     - 不再依赖酒馆助手，也不再有沙箱 iframe 问题
+ *     - 数据：聊天元数据 chatMetadata.jump_reader_hub（自动迁移旧版 chat_metadata.variables.jump_reader_hub）
+ *     - 设置：extensionSettings.reader_hub（首次运行会尝试从旧版脚本变量迁移）
+ *
+ * 怎么触发：
+ *   1. 手动：点输入框上方的「JUMP 读者反响」开关打开面板，再点面板右上角的 ＋ 更新一话。
+ *   2. 自动：剧情正文里出现「新一话 / 休刊 / 人气投票 / 顺位」等线索时触发；
+ *      否则按周更节奏，在若干楼之后自动更新（可在设置里调快慢）。
+ *
+ * 以后想加页面（老福特 / AO3 等）：
+ *   在下面的 TABS 注册表里加一项 { id, label, render } 即可，标签栏会自动多出一个页签。
+ */
+
+const VERSION = '2.0.0';
+const MODULE_NAME = 'reader_hub';
+const CHAT_KEY = 'jump_reader_hub';
+const PANEL_ID = 'jump-reader-hub-v2';
+const MODAL_ID = 'jump-reader-modal';
+const ENTRY_BAR_ID = 'jr-entry-bar';
+const POS_KEY = 'jump_reader_pos';
+const MAX_CHAPTERS = 20;
+
+const BOARDS = ['综合', '战力', '考据', '同人', '黑泥', '匿名'];
+const BOARD_COLORS = {
+  综合: '#e60012',
+  战力: '#ff7a00',
+  考据: '#2f6fed',
+  同人: '#d63384',
+  黑泥: '#5c5c66',
+  匿名: '#0aa37f',
+};
+const TONES = ['hot', 'funny', 'cute', 'cry', 'normal'];
+const AVATARS = ['🐱', '🐶', '🦊', '🐼', '🐸', '🐧', '🐯', '🦉', '🐺', '🐰', '🦝', '🐹', '🐙', '🦈', '🐲', '👾', '🤖', '💀', '🎃', '🧙', '🐷', '🐵'];
+
+const PACES = {
+  compact: { min: 5, lo: 8, hi: 15, label: '紧凑 · 约 8~15 楼一话' },
+  standard: { min: 8, lo: 13, hi: 24, label: '标准 · 约 13~24 楼一话' },
+  slow: { min: 14, lo: 22, hi: 38, label: '悠长 · 约 22~38 楼一话' },
+};
+
+const UPDATE_RE = /(新一话|新的一话|新话|这话更新|更新了|本周更新|连载更新|休刊|人气投票|顺位(?:发表|公布)|单行本(?:发售|上市)|卷头彩页|读者调查|彩页|下一话)/;
+
+const BUSY_TEXTS = [
+  '编辑部正在排版…',
+  '印刷机正在轰鸣…',
+  '读者们正在赶来…',
+  '论坛服务器正在冒烟…',
+  '责任编辑正在写评语…',
+];
+
+const DEFAULT_SETTINGS = {
+  mangaTitle: '',
+  autoUpdate: true,
+  pace: 'standard',
+  hiatusChance: 8,
+  danmakuAnim: true,
+  usePreset: false,
+  postToChat: false,
+  compact: false,
+  maxContextChars: 1800,
+};
+
+// ============================================================
+// 小工具
+// ============================================================
+function str(v, d) {
+  if (v === null || v === undefined) return d === undefined ? '' : d;
+  const s = String(v).trim();
+  return s ? s : (d === undefined ? '' : d);
+}
+
+function num(v, d) {
+  if (typeof v === 'number' && isFinite(v)) return v;
+  if (typeof v === 'string') {
+    const s = v.replace(/,/g, '').trim();
+    const m = s.match(/(-?\d+(?:\.\d+)?)\s*(万|w|k|千)?/i);
+    if (m) {
+      let n = parseFloat(m[1]);
+      const u = (m[2] || '').toLowerCase();
+      if (u === '万' || u === 'w') n *= 10000;
+      else if (u === 'k' || u === '千') n *= 1000;
+      if (isFinite(n)) return n;
+    }
+  }
+  return d;
+}
+
+function arr(v) {
+  return Array.isArray(v) ? v : [];
+}
+
+function clamp(n, a, b) {
+  n = num(n, a);
+  return Math.min(b, Math.max(a, n));
+}
+
+function randInt(a, b) {
+  return Math.floor(Math.random() * (b - a + 1)) + a;
+}
+
+function esc(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function plain(s) {
+  return String(s === null || s === undefined ? '' : s)
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function fmtNum(n) {
+  n = Math.round(num(n, 0));
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+function fmtLikes(n) {
+  n = Math.round(num(n, 0));
+  if (n >= 10000) return (n / 10000).toFixed(1).replace(/\.0$/, '') + '万';
+  return fmtNum(n);
+}
+
+function hashStr(s) {
+  s = String(s || '');
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+function avatarOf(name) {
+  return AVATARS[hashStr(name) % AVATARS.length];
+}
+
+function avatarColor(name) {
+  return 'hsl(' + (hashStr(name) % 360) + ', 62%, 84%)';
+}
+
+function levelOf(name) {
+  return 3 + (hashStr(name) % 9);
+}
+
+function escBr(s) {
+  return esc(s).replace(/\n/g, '<br>');
+}
+
+function notify(type, msg) {
+  try {
+    if (typeof toastr !== 'undefined' && toastr && typeof toastr[type] === 'function') {
+      toastr[type](msg, 'JUMP 读者反响');
+      return;
+    }
+  } catch (e) { /* ignore */ }
+  try { console.log('[读者反响]', type, msg); } catch (e) { /* ignore */ }
+}
+
+// ============================================================
+// 酒馆上下文
+// ============================================================
+function getCtx() {
+  try {
+    if (typeof SillyTavern !== 'undefined' && SillyTavern && typeof SillyTavern.getContext === 'function') {
+      return SillyTavern.getContext();
+    }
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+function vp() {
+  return { w: window.innerWidth || 0, h: window.innerHeight || 0 };
+}
+
+function cardName() {
+  try {
+    const ctx = getCtx();
+    if (ctx && ctx.name2) return String(ctx.name2);
+  } catch (e) { /* ignore */ }
+  return '';
+}
+
+function getChatArray() {
+  const ctx = getCtx();
+  return ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+}
+
+function getLastId() {
+  const list = getChatArray();
+  return Math.max(0, list.length - 1);
+}
+
+// ============================================================
+// 设置（extensionSettings）
+// ============================================================
+let settings = loadSettings();
+
+// 旧版酒馆助手把脚本变量存在它自己的存储里；首次运行时做一次有限深度的查找并迁移
+function findLegacySettings(root) {
+  const seen = new Set();
+  function walk(obj, depth) {
+    if (!obj || typeof obj !== 'object' || depth > 4 || seen.has(obj)) return null;
+    seen.add(obj);
+    if (obj.jump_reader_settings && typeof obj.jump_reader_settings === 'object') {
+      return obj.jump_reader_settings;
+    }
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      if (v && typeof v === 'object') {
+        const found = walk(v, depth + 1);
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+  try { return walk(root, 0); } catch (e) { return null; }
+}
+
+function loadSettings() {
+  const out = Object.assign({}, DEFAULT_SETTINGS);
+  try {
+    const ctx = getCtx();
+    const store = ctx && ctx.extensionSettings;
+    if (store) {
+      const saved = store[MODULE_NAME];
+      if (saved && typeof saved === 'object') {
+        Object.keys(DEFAULT_SETTINGS).forEach(k => {
+          if (saved[k] !== undefined) out[k] = saved[k];
+        });
+      } else {
+        const legacy = findLegacySettings(store);
+        if (legacy) {
+          Object.keys(DEFAULT_SETTINGS).forEach(k => {
+            if (legacy[k] !== undefined) out[k] = legacy[k];
+          });
+          // 迁移结果直接写回扩展设置，之后就不再重复扫描
+          store[MODULE_NAME] = Object.assign({}, out);
+          if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+          console.log('[读者反响] 已从旧版脚本变量迁移设置');
+        }
+      }
+    }
+  } catch (e) { /* ignore */ }
+  if (!PACES[out.pace]) out.pace = 'standard';
+  out.hiatusChance = clamp(out.hiatusChance, 0, 40);
+  out.maxContextChars = clamp(out.maxContextChars, 600, 6000);
+  return out;
+}
+
+function saveSettings() {
+  try {
+    const ctx = getCtx();
+    if (!ctx || !ctx.extensionSettings) return;
+    ctx.extensionSettings[MODULE_NAME] = Object.assign({}, settings);
+    if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+  } catch (e) { console.warn('[读者反响] 保存设置失败', e); }
+}
+
+// ============================================================
+// 状态（聊天元数据 chatMetadata）
+// ============================================================
+let state = null;
+
+function freshState() {
+  const last = getLastId();
+  const pace = PACES[settings.pace] || PACES.standard;
+  return {
+    v: 1,
+    title: '',
+    chapter: 0,
+    lastMsg: last,
+    nextAt: last + randInt(pace.lo, pace.hi),
+    pending: 0,
+    armed: false,
+    chapters: [],
+    createdAt: Date.now(),
+  };
+}
+
+function loadState() {
+  try {
+    const ctx = getCtx();
+    if (!ctx) return null;
+    const meta = ctx.chatMetadata;
+    if (!meta || typeof meta !== 'object') return null;
+    let st = meta[CHAT_KEY];
+    // 旧版酒馆助手脚本把聊天变量存在 chat_metadata.variables.jump_reader_hub：自动接管
+    if (!st && meta.variables && typeof meta.variables === 'object' && meta.variables[CHAT_KEY]) {
+      st = meta.variables[CHAT_KEY];
+      if (st && typeof st === 'object') {
+        meta[CHAT_KEY] = st;
+        console.log('[读者反响] 已从旧版聊天变量迁移读者反响数据');
+      }
+    }
+    if (!st || typeof st !== 'object') return null;
+    if (!Array.isArray(st.chapters)) st.chapters = [];
+    st.chapter = num(st.chapter, st.chapters.length);
+    st.lastMsg = num(st.lastMsg, getLastId());
+    st.nextAt = num(st.nextAt, st.lastMsg + 12);
+    st.pending = num(st.pending, 0);
+    st.armed = !!st.armed;
+    st.title = str(st.title, '');
+    return st;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveState(st) {
+  try {
+    const ctx = getCtx();
+    if (!ctx || !ctx.chatMetadata) return;
+    ctx.chatMetadata[CHAT_KEY] = st;
+    if (typeof ctx.saveMetadata === 'function') {
+      Promise.resolve(ctx.saveMetadata()).catch(e => console.warn('[读者反响] 保存聊天元数据失败', e));
+    } else if (typeof ctx.saveMetadataDebounced === 'function') {
+      ctx.saveMetadataDebounced();
+    }
+  } catch (e) {
+    console.warn('[读者反响] 保存状态失败', e);
+  }
+}
+
+function ensureState() {
+  if (!state) state = loadState() || freshState();
+  return state;
+}
+
+function currentTitle(st) {
+  const custom = str(settings.mangaTitle, '');
+  if (custom) return custom;
+  if (st && str(st.title, '')) return st.title;
+  return cardName() || '本作';
+}
+
+// ============================================================
+// 读取最近剧情
+// ============================================================
+function collectContext(maxChars) {
+  const parts = [];
+  try {
+    const chat = getChatArray();
+    const last = chat.length - 1;
+    const from = Math.max(0, last - 14);
+    for (let i = from; i <= last; i++) {
+      const m = chat[i];
+      if (!m || m.is_system || m.is_hidden || m.role === 'system') continue;
+      let t = plain(m.mes !== undefined ? m.mes : m.message);
+      if (!t) continue;
+      if (t.length > 600) t = t.slice(0, 600) + '…';
+      const isUser = m.is_user === true || m.role === 'user';
+      const who = isUser ? '玩家' : str(m.name, '主角');
+      parts.push(who + '：' + t);
+    }
+  } catch (e) {
+    console.warn('[读者反响] 读取聊天失败', e);
+  }
+  let out = parts.join('\n');
+  if (maxChars && out.length > maxChars) out = out.slice(out.length - maxChars);
+  return out;
+}
+
+// ============================================================
+// 提示词
+// ============================================================
+function buildPrompt(o) {
+  const prev = o.prevTitles && o.prevTitles.length ? o.prevTitles.join('；') : '（本作第一话，尚无往期）';
+  const hiatusBlock = o.hiatus
+    ? [
+      '【特殊情况】本周休刊。请生成读者对休刊的反应：哀嚎、玩梗、猜测下话、催更、有人开始二刷考据。',
+      '标题用「休刊公告」，summary 写休刊原因与恢复时间，highlights 写读者最在意的三个悬念，cliffhanger 写下期预告，editor_note 用编辑部致歉口吻，stats.delta 通常为负数。',
+    ].join('\n')
+    : '';
+
+  const schema = [
+    '{',
+    '  "title": "本话标题（4~12字，JUMP式）",',
+    '  "summary": "一句话梗概（≤40字）",',
+    '  "highlights": ["高光场面1", "高光场面2", "高光场面3"],',
+    '  "cliffhanger": "结尾悬念/下话预告（≤30字）",',
+    '  "editor_note": "责任编辑评语（≤20字，JUMP编辑腔）",',
+    '  "stats": { "votes": 18342, "rank": 3, "popularity": 82, "delta": 5 },',
+    '  "trending": ["#标签1#", "#标签2#", "#标签3#"],',
+    '  "danmaku": [',
+    '    { "at": "第1页", "text": "前排！", "tone": "hot" }',
+    '  ],',
+    '  "posts": [',
+    '    { "board": "考据", "author": "论坛ID", "title": "帖子标题", "body": "帖子正文", "likes": 128, "tag": "考据", "replies": [ { "author": "回复者ID", "body": "回复内容", "likes": 8 } ] }',
+    '  ]',
+    '}',
+  ].join('\n');
+
+  const lines = [
+    '【幕后任务】',
+    '你是《周刊少年JUMP》读者社区的模拟器。下面这部漫画刚刚更新，请你根据这一话的内容，生成读者社区里会出现的真实反响。',
+    '这不是剧情续写：不要写角色对话、旁白或后续剧情，只输出社区数据。',
+    '',
+    '【作品】《' + o.title + '》',
+    '【本话】第' + o.no + '话' + (o.hiatus ? '（本周休刊）' : ''),
+    '【往期】' + prev,
+    '【本话剧情 / 最近正文】',
+    o.context || '（正文未提供，请根据角色卡设定与最近剧情合理推断一话内容）',
+  ];
+  if (o.note) {
+    lines.push('【作者补充】' + o.note);
+  }
+  lines.push('');
+  if (hiatusBlock) lines.push(hiatusBlock, '');
+  const compact = !!o.compact;
+  const dmCount = compact ? '8~10' : '12~16';
+  const postCount = compact ? '6~8' : '10~12';
+  const bodyLimit = compact ? '≤100字' : '≤150字';
+
+  lines.push(
+    '【生成要求】',
+    '1. 先提炼：标题（4~12字，JUMP式热血/悬疑标题）、一句话梗概（≤40字）、3个高光场面、结尾悬念（≤30字）、责任编辑评语（≤20字，带编辑部口吻，如「新连载人气飙升中！」）。',
+    '2. 弹幕 ' + dmCount + ' 条：读者边看边发的即时反应，每条≤18字，标注「第X页」。要有前排打卡、玩梗、名场面预警、催更、吐槽分镜作画、磕CP、复读、泪目、突然沉默。',
+    '3. 论坛帖 ' + postCount + ' 条，帖子正文' + bodyLimit + '，回复不超过 2 条、每条≤40字。必须覆盖以下身份（每种至少 1 条）：',
+    '   - 考据党：翻旧话找伏笔、列证据、写长分析',
+    '   - 战力党：排战力榜、「A 能不能打赢 B」、跨话比较',
+    '   - 串子/钓鱼：反串、「理性讨论」开头实则拱火、故意说反话',
+    '   - 水军：机械吹捧、复制粘贴、五毛味',
+    '   - 同人作者：同人文片段、同人图、开坑预告',
+    '   - CP 粉：磕 CP、小作文、产粮',
+    '   - 黑子/乐子人：唱衰、阴阳怪气',
+    '   - 剧透党：看过生肉、情报师暗示',
+    '   - 普通读者：真情实感的长评',
+    '4. 帖子之间可以互相引用、对线、歪楼；可以玩往期的梗；语气要像贴吧 / NGA / 微博超话 / B站评论区，允许错别字、缩写、括号吐槽、表情符号。',
+    '5. 人气值：votes 为本话投票数（几千到几万），rank 为 JUMP 顺位（1~20，越小越好），popularity 为 0~100，delta 为相比上周的顺位变化（正数 = 上升）。',
+    '6. 内容必须紧扣本话剧情与角色；不要编造本作没有的设定；不要出现真实漫画作品名（玩梗最多 1 处）。',
+    '7. 不要重复往期的帖子标题与 ID。',
+    '',
+    '【输出】',
+    '只输出一个 JSON 对象，不要 ```json 代码块，不要任何前后说明。结构：',
+    schema,
+  );
+  return lines.join('\n');
+}
+
+// ============================================================
+// 调用 AI
+// ============================================================
+function asText(r) {
+  if (typeof r === 'string') return r;
+  if (r && typeof r.content === 'string') return r.content;
+  return '';
+}
+
+async function callLLM(prompt) {
+  const ctx = getCtx();
+  if (!ctx) throw new Error('当前环境不支持 AI 生成，请确认酒馆版本');
+  const sys = '你是读者社区内容生成器。只输出合法 JSON，不要 markdown 代码块，不要解释。';
+
+  // 「使用当前预设生成」：把提示词作为安静提示交给当前预设与聊天上下文
+  if (settings.usePreset && typeof ctx.generateQuietPrompt === 'function') {
+    try {
+      const r = await ctx.generateQuietPrompt({ quietPrompt: prompt, quietToLoud: false });
+      const txt = asText(r);
+      if (txt) return txt;
+    } catch (e) {
+      console.warn('[读者反响] generateQuietPrompt 失败，改用干净上下文', e);
+    }
+  }
+
+  // 默认：干净上下文（不带聊天记录），JSON 更稳
+  if (typeof ctx.generateRaw === 'function') {
+    try {
+      const r = await ctx.generateRaw({ systemPrompt: sys, prompt: prompt });
+      const txt = asText(r);
+      if (txt) return txt;
+    } catch (e) {
+      console.warn('[读者反响] generateRaw 失败，改用当前预设', e);
+    }
+  }
+
+  if (typeof ctx.generateQuietPrompt === 'function') {
+    const r = await ctx.generateQuietPrompt({ quietPrompt: prompt, quietToLoud: false });
+    const txt = asText(r);
+    if (txt) return txt;
+  }
+  throw new Error('当前环境不支持 AI 生成，请确认酒馆版本（需要 generateRaw / generateQuietPrompt）');
+}
+
+// ============================================================
+// 解析与规范化
+// ============================================================
+function parseJSONLoose(text) {
+  if (!text || !String(text).trim()) throw new Error('模型没有返回内容');
+  let t = String(text).trim();
+  t = t.replace(/^```(?:json|JSON)?\s*/i, '').replace(/```\s*$/, '').trim();
+
+  const s = t.indexOf('{');
+  const e = t.lastIndexOf('}');
+  if (s >= 0 && e > s) t = t.slice(s, e + 1);
+
+  try { return JSON.parse(t); } catch (e1) { /* try repair */ }
+
+  // 第一层修补：尾逗号
+  try { return JSON.parse(t.replace(/,\s*([}\]])/g, '$1')); } catch (e2) { /* fall through */ }
+
+  // 第二层修补：中文引号、全角冒号、尾逗号
+  const repaired = t
+    .replace(/,\s*([}\]])/g, '$1')
+    .replace(/[“”]/g, '"')
+    .replace(/[‘’]/g, "'")
+    .replace(/：\s*(?=["{\[])/g, ': ');
+  try { return JSON.parse(repaired); } catch (e3) { /* fall through */ }
+
+  // 常见错误：字符串里直接写了换行/制表符，先转义再试
+  try {
+    const fixed = repaired.replace(/"(?:[^"\\]|\\.)*"/g, m =>
+      m.replace(/\r?\n/g, '\\n').replace(/\t/g, '\\t')
+    );
+    return JSON.parse(fixed);
+  } catch (e3) { /* fall through */ }
+
+  if (!/\}\s*$/.test(t)) {
+    throw new Error('模型输出像是被截断了。请把预设的最大回复长度调大，或在设置里打开「精简生成」再试');
+  }
+  throw new Error('模型返回的内容不是合法 JSON，可以点「重试」再试一次');
+}
+
+function normBoard(b, tag) {
+  const raw = String(b || '').trim();
+  for (let i = 0; i < BOARDS.length; i++) {
+    if (raw.indexOf(BOARDS[i]) >= 0) return BOARDS[i];
+  }
+  const s = raw + ' ' + String(tag || '');
+  if (/战力|实力|排名|强度|打架|胜负/.test(s)) return '战力';
+  if (/考据|分析|伏笔|设定|原型|细节/.test(s)) return '考据';
+  if (/同人|二创|同图|摸了|产粮|fanart/i.test(s)) return '同人';
+  if (/黑泥|唱衰|差评|烂|炎上|乐子|喷/.test(s)) return '黑泥';
+  if (/匿名|树洞|爆料/.test(s)) return '匿名';
+  return '综合';
+}
+
+function normTone(t) {
+  const s = String(t || '');
+  if (/hot|燃|热血|炸|高能|名场面/i.test(s)) return 'hot';
+  if (/funny|笑|乐|梗|草|哈哈/i.test(s)) return 'funny';
+  if (/cute|可爱|萌|磕|甜/i.test(s)) return 'cute';
+  if (/cry|泪|哭|刀|虐/i.test(s)) return 'cry';
+  return 'normal';
+}
+
+function normalizeDanmaku(d, i) {
+  if (!d) return null;
+  if (typeof d === 'string') d = { text: d };
+  if (typeof d !== 'object') return null;
+  const text = str(d.text || d.content || d.message, '');
+  if (!text) return null;
+  return {
+    at: str(d.at || d.page || d.pos, '第' + (1 + (i % 6)) + '页'),
+    text: text.length > 40 ? text.slice(0, 40) : text,
+    tone: normTone(d.tone || d.type),
+  };
+}
+
+function normalizeReply(r, i) {
+  if (!r) return null;
+  if (typeof r === 'string') r = { body: r };
+  if (typeof r !== 'object') return null;
+  const body = str(r.body || r.content || r.text, '');
+  if (!body) return null;
+  return {
+    author: str(r.author || r.name || r.user, '路人' + (i + 1)),
+    body: body.length > 220 ? body.slice(0, 220) + '…' : body,
+    likes: Math.max(0, Math.round(num(r.likes || r.like, randInt(0, 30)))),
+  };
+}
+
+function normalizePost(p, i) {
+  if (!p) return null;
+  if (typeof p === 'string') p = { body: p };
+  if (typeof p !== 'object') return null;
+  const body = str(p.body || p.content || p.text, '');
+  const title = str(p.title || p.subject, '');
+  if (!body && !title) return null;
+  const author = str(p.author || p.name || p.user, '匿名读者' + (i + 1));
+  return {
+    board: normBoard(p.board || p.section || p.tag),
+    author: author,
+    title: title || body.slice(0, 20),
+    body: body.length > 520 ? body.slice(0, 520) + '…' : body,
+    likes: Math.max(0, Math.round(num(p.likes || p.like || p.upvotes, randInt(2, 260)))),
+    tag: str(p.tag || p.flair, ''),
+    replies: arr(p.replies).map(normalizeReply).filter(Boolean).slice(0, 4),
+  };
+}
+
+function normalizeChapter(data, no, opt) {
+  let src = (data && typeof data === 'object') ? data : {};
+  if (src.chapter && typeof src.chapter === 'object') {
+    src = Object.assign({}, src, src.chapter);
+  }
+  if (src.data && typeof src.data === 'object' && !src.posts && !src.title) {
+    src = src.data;
+  }
+  const st = (src.stats && typeof src.stats === 'object') ? src.stats : {};
+
+  const votes = Math.max(0, Math.round(num(st.votes || src.votes, randInt(6000, 26000))));
+  const rank = Math.round(clamp(num(st.rank || src.rank, randInt(2, 12)), 1, 20));
+  const popularity = Math.round(clamp(num(st.popularity || src.popularity, randInt(58, 92)), 0, 100));
+  const delta = Math.round(clamp(num(st.delta || src.delta, randInt(-6, 8)), -25, 25));
+
+  const posts = arr(src.posts).map(normalizePost).filter(Boolean).slice(0, 16);
+  const danmaku = arr(src.danmaku).map(normalizeDanmaku).filter(Boolean).slice(0, 26);
+
+  return {
+    no: no,
+    title: str(opt.titleHint, '') || str(src.title, opt.hiatus ? '休刊公告' : '未命名的一话'),
+    summary: str(src.summary || src.synopsis, ''),
+    highlights: arr(src.highlights).map(x => str(x, '')).filter(Boolean).slice(0, 5),
+    cliffhanger: str(src.cliffhanger || src.teaser, ''),
+    editorNote: str(src.editor_note || src.editorNote, ''),
+    hiatus: !!opt.hiatus,
+    stats: { votes: votes, rank: rank, popularity: popularity, delta: delta },
+    trending: arr(src.trending).map(x => str(x, '')).filter(Boolean).slice(0, 6),
+    danmaku: danmaku,
+    posts: posts,
+    auto: !!opt.auto,
+    note: str(opt.note, ''),
+    at: Date.now(),
+  };
+}
+
+// ============================================================
+// 更新流程
+// ============================================================
+let busy = false;
+
+// 在聊天里留一条公告（设置项 postToChat 开启时）
+function postAnnouncement(text) {
+  try {
+    const ctx = getCtx();
+    if (!ctx || !Array.isArray(ctx.chat)) return;
+    const mes = {
+      name: '读者反响',
+      is_user: false,
+      is_system: true,
+      send_date: typeof ctx.humanizedDateTime === 'function' ? ctx.humanizedDateTime() : new Date().toLocaleString(),
+      mes: text,
+      extra: { type: 'generic' },
+    };
+    ctx.chat.push(mes);
+    if (typeof ctx.addOneMessage === 'function') ctx.addOneMessage(mes);
+    if (typeof ctx.saveChat === 'function') Promise.resolve(ctx.saveChat()).catch(() => { /* ignore */ });
+  } catch (e) {
+    console.warn('[读者反响] 写入聊天失败', e);
+  }
+}
+
+async function runUpdate(opt) {
+  opt = opt || {};
+  if (busy) return;
+  const st = ensureState();
+  const no = opt.replace ? num(opt.no, st.chapter) : (num(st.chapter, 0) + 1);
+  const title = currentTitle(st);
+  const pace = PACES[settings.pace] || PACES.standard;
+
+  busy = true;
+  ui.busy = true;
+  ui.error = '';
+  if (!opt.auto) {
+    ui.open = true;
+    ui.tab = 'chapter';
+    ui.viewNo = no;
+  }
+  ui.lastOpts = opt;
+  ensurePanel();
+  startBusyTicker();
+  render();
+
+  try {
+    const context = collectContext(settings.maxContextChars);
+    const prevTitles = st.chapters
+      .filter(c => !opt.replace || c.no !== no)
+      .slice(0, 4)
+      .map(c => '第' + c.no + '话《' + c.title + '》');
+
+    const prompt = buildPrompt({
+      title: title,
+      no: no,
+      context: context,
+      note: opt.note || '',
+      prevTitles: prevTitles,
+      hiatus: !!opt.hiatus,
+      compact: !!settings.compact,
+    });
+
+    notify('info', '《' + title + '》第' + no + '话开始印刷…');
+    const raw = await callLLM(prompt);
+    const data = parseJSONLoose(raw);
+    const chapter = normalizeChapter(data, no, opt);
+
+    if (opt.replace) {
+      st.chapters = st.chapters.filter(c => c.no !== no);
+    }
+    st.chapters.push(chapter);
+    st.chapters.sort((a, b) => b.no - a.no);
+    st.chapters = st.chapters.slice(0, MAX_CHAPTERS);
+    st.title = title;
+    st.chapter = Math.max(num(st.chapter, 0), no);
+    st.lastMsg = getLastId();
+    st.nextAt = st.lastMsg + randInt(pace.lo, pace.hi);
+    st.armed = true;
+    st.pending = 0;
+    saveState(st);
+    state = st;
+
+    if (!opt.auto) ui.viewNo = no;
+    ui.error = '';
+    ui.board = 'all';
+    if (opt.auto && !ui.open) ui.unseen = (ui.unseen || 0) + 1;
+    else ui.unseen = 0;
+    notify('success', '第' + no + '话「' + chapter.title + '」更新！读者反响已生成');
+
+    if (settings.postToChat) {
+      postAnnouncement('【《' + title + '》第' + no + '话 已更新】\n' + (chapter.summary || chapter.title) + '\n（本周顺位 #' + chapter.stats.rank + '，人气值 ' + chapter.stats.popularity + '）');
+    }
+  } catch (err) {
+    console.error('[读者反响]', err);
+    ui.error = (err && err.message) ? err.message : String(err);
+    notify('error', '生成失败：' + ui.error);
+  } finally {
+    stopBusyTicker();
+    busy = false;
+    ui.busy = false;
+    render();
+  }
+}
+
+// ============================================================
+// 自动更新
+// ============================================================
+let autoRetryTimer = null;
+
+function autoCheck(messageId, retry) {
+  if (!settings.autoUpdate || busy) return;
+  const ctx = getCtx();
+  if (!ctx) return;
+  const st = loadState();
+  if (!st || !st.armed) return;
+  if (st.chapters.length === 0) return;
+
+  // 模型正忙（用户正在生成 / 正在执行别的命令）：稍后再试
+  if (typeof ctx.isGenerating === 'function' && ctx.isGenerating()) {
+    if ((retry || 0) < 20 && !autoRetryTimer) {
+      autoRetryTimer = setTimeout(() => {
+        autoRetryTimer = null;
+        try { autoCheck(messageId, (retry || 0) + 1); } catch (e) { /* ignore */ }
+      }, 4000);
+    }
+    return;
+  }
+
+  let text = '';
+  try {
+    if (Array.isArray(messageId)) messageId = messageId[0];
+    const m = Array.isArray(ctx.chat) ? ctx.chat[messageId] : null;
+    if (!m || m.is_user || m.is_system || m.is_hidden) return;
+    text = plain(m.mes !== undefined ? m.mes : m.message);
+  } catch (e) {
+    return;
+  }
+
+  const now = getLastId();
+  const gap = now - num(st.lastMsg, 0);
+  const pace = PACES[settings.pace] || PACES.standard;
+
+  // 剧情里出现「新一话 / 休刊 / 人气投票」等线索时，先记一个待更新标记，
+  // 等间隔达到最低楼数再真正生成，避免连着两楼就更新。
+  if (UPDATE_RE.test(text)) {
+    st.pending = now;
+    saveState(st);
+  }
+
+  const keywordGap = Math.max(3, Math.floor(pace.min * 0.6));
+  const byKeyword = num(st.pending, 0) > 0 && gap >= keywordGap;
+  const byCalendar = num(st.nextAt, 0) > 0 && now >= num(st.nextAt, 0);
+
+  if (!byKeyword && !byCalendar) return;
+
+  state = st;
+  const last = st.chapters[0];
+  const canHiatus = !last || !last.hiatus;
+  const hiatus = canHiatus && Math.random() * 100 < num(settings.hiatusChance, 0);
+
+  runUpdate({
+    auto: true,
+    hiatus: hiatus,
+    note: byKeyword ? '（剧情中出现了更新/休刊相关的线索）' : '',
+  });
+}
+
+// ============================================================
+// 面板：全局 UI 状态
+// ============================================================
+const ui = {
+  open: false,
+  tab: 'chapter',
+  board: 'all',
+  viewNo: null,
+  busy: false,
+  error: '',
+  unseen: 0,
+  clearArmedAt: 0,
+  busyTimer: null,
+  busyText: '',
+  lastOpts: null,
+};
+
+let root = null;
+let busyTick = null;
+
+function startBusyTicker() {
+  stopBusyTicker();
+  let i = 0;
+  ui.busyText = BUSY_TEXTS[0];
+  busyTick = setInterval(() => {
+    i = (i + 1) % BUSY_TEXTS.length;
+    ui.busyText = BUSY_TEXTS[i];
+    const el = root && root.querySelector('#jr-busy-text');
+    if (el) el.textContent = ui.busyText;
+    renderEntryBar();
+  }, 2600);
+}
+
+function stopBusyTicker() {
+  if (busyTick) clearInterval(busyTick);
+  busyTick = null;
+}
+
+// ============================================================
+// 输入框上方的入口开关（#jr-entry-bar）
+// ============================================================
+function ensureEntryBar() {
+  let bar = document.getElementById(ENTRY_BAR_ID);
+  if (bar && bar.isConnected) return bar;
+
+  const form = document.getElementById('send_form');
+  if (!form) return null;
+
+  bar = document.createElement('div');
+  bar.id = ENTRY_BAR_ID;
+  bar.innerHTML = [
+    '<button type="button" id="jr-entry-toggle" class="jr-entry-toggle" aria-pressed="false" title="打开 / 收起读者反响面板">',
+    '  <span class="jr-entry-logo">JUMP</span>',
+    '  <span class="jr-entry-name">读者反响</span>',
+    '  <span class="jr-entry-badge" id="jr-entry-badge">尚未创刊</span>',
+    '  <span class="jr-entry-dot" id="jr-entry-dot" title="有新一话"></span>',
+    '  <span class="jr-entry-switch" aria-hidden="true"><i></i></span>',
+    '</button>',
+  ].join('');
+
+  // 放在输入行 #nonQRFormItems 之前，配合 CSS 的 order:20 排在输入框正上方
+  const anchor = form.querySelector('#nonQRFormItems');
+  if (anchor && anchor.parentNode === form) form.insertBefore(bar, anchor);
+  else form.appendChild(bar);
+
+  const btn = bar.querySelector('#jr-entry-toggle');
+  if (btn) btn.addEventListener('click', onEntryToggle);
+  renderEntryBar();
+  return bar;
+}
+
+function onEntryToggle() {
+  if (ui.open) {
+    ui.open = false;
+    render();
+  } else {
+    forceOpenPanel();
+  }
+}
+
+function renderEntryBar() {
+  const bar = document.getElementById(ENTRY_BAR_ID);
+  if (!bar) return;
+  const btn = bar.querySelector('#jr-entry-toggle');
+  if (btn) {
+    btn.classList.toggle('on', !!ui.open);
+    btn.setAttribute('aria-pressed', ui.open ? 'true' : 'false');
+  }
+  const badge = bar.querySelector('#jr-entry-badge');
+  if (badge) {
+    let text = '尚未创刊';
+    if (ui.busy) text = '排版中…';
+    else if (state && state.chapters && state.chapters.length) {
+      const latest = state.chapters[0];
+      text = '第' + latest.no + '话' + (latest.hiatus ? '（休刊）' : '') + ' · 顺位#' + latest.stats.rank;
+    }
+    badge.textContent = text;
+  }
+  const dot = bar.querySelector('#jr-entry-dot');
+  if (dot) dot.style.display = ui.unseen ? 'inline-block' : 'none';
+}
+
+// ============================================================
+// 面板：挂载与布局
+// ============================================================
+function defaultBottom() {
+  // 面板默认贴在输入区上方（输入区现在多了入口栏，所以按实际位置算）
+  try {
+    const form = document.getElementById('form_sheld') || document.getElementById('send_form');
+    if (form) {
+      const r = form.getBoundingClientRect();
+      if (r.height > 0 && r.top > 0) return Math.max(8, Math.round(window.innerHeight - r.top + 8));
+    }
+  } catch (e) { /* ignore */ }
+  return window.innerWidth <= 768 ? 112 : 128;
+}
+
+function mountPanel() {
+  if (!document.body) return false;
+  // 扩展重载后旧面板可能还留在页面上，但事件还绑在旧实例上：直接重建
+  [PANEL_ID, 'jump-reader-hub', 'jump-reader-hub-style'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && el.parentNode) el.parentNode.removeChild(el);
+  });
+  const staleModal = document.getElementById(MODAL_ID);
+  if (staleModal && staleModal.parentNode) staleModal.parentNode.removeChild(staleModal);
+
+  root = document.createElement('div');
+  root.id = PANEL_ID;
+  root.innerHTML = shellHTML();
+  // 挂到 <html> 下，避免 body / #app 带 transform 时 fixed 面板错位
+  (document.documentElement || document.body).appendChild(root);
+  bindPanel();
+  restorePosition();
+  return true;
+}
+
+function ensurePanel() {
+  if (root && root.parentNode && root.isConnected) return true;
+  return mountPanel();
+}
+
+// 手机键盘弹出时，把面板抬到键盘上方，保证输入框可见
+function syncPanelKeyboard() {
+  if (!root) return;
+  if (vp().w > 768) {
+    root.style.bottom = '';
+    root.style.height = '';
+    return;
+  }
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const focused = document.activeElement && root.contains(document.activeElement);
+  const gap = Math.max(0, window.innerHeight - (vv.offsetTop + vv.height));
+  if (focused && gap > 80) {
+    const h = Math.max(260, Math.min(window.innerHeight - gap - 8, Math.round(window.innerHeight * 0.64)));
+    root.style.bottom = gap + 'px';
+    root.style.height = h + 'px';
+  } else {
+    root.style.bottom = '';
+    root.style.height = '';
+  }
+}
+
+function panelOnScreen() {
+  if (!root || !root.parentNode) return false;
+  const r = root.getBoundingClientRect();
+  if (r.width < 40 || r.height < 40) return false;
+  const v = vp();
+  return r.right > 0 && r.left < v.w && r.bottom > 0 && r.top < v.h;
+}
+
+function panelHittable() {
+  if (!panelOnScreen()) return false;
+  try {
+    if (document.getElementById(MODAL_ID)) return true;
+    const r = root.getBoundingClientRect();
+    const v = vp();
+    return r.right > 2 && r.left < v.w - 2 && r.bottom > 2 && r.top < v.h - 2;
+  } catch (e) {
+    return true;
+  }
+}
+
+function panelInViewport() {
+  if (!root || !root.parentNode) return false;
+  try {
+    const q = root.getBoundingClientRect();
+    const v = vp();
+    if (q.width < 40 || q.height < 40) return false;
+    const cx = q.left + q.width / 2;
+    const cy = q.top + q.height / 2;
+    return cx > 0 && cx < v.w && cy > 0 && cy < v.h;
+  } catch (e) {
+    return false;
+  }
+}
+
+// 把面板确保为一个落在视口内、可拖拽移动、可右下角缩放的浮动弹窗
+function lockPanelToViewport() {
+  if (!root) return false;
+  const v = vp();
+  const mobile = v.w <= 768;
+  const s = root.style;
+  const P = (k, val) => {
+    try { s.setProperty(k, val, 'important'); } catch (e) { try { s[k] = val; } catch (e2) { /* ignore */ } }
+  };
+  P('position', 'fixed');
+  P('z-index', '2147483000');
+  P('display', 'flex');
+  P('visibility', 'visible');
+  P('opacity', '1');
+  P('margin', '0');
+  P('max-width', 'calc(100vw - 20px)');
+  P('border-radius', '10px');
+  P('overflow', 'hidden');
+  P('resize', 'both');
+  if (!s.width) P('width', mobile ? 'min(480px, calc(100vw - 24px))' : '400px');
+  if (!s.height) P('height', mobile ? 'min(560px, calc(100dvh - 200px))' : '640px');
+  if (!s.left && !s.right) { P('right', '12px'); P('left', 'auto'); }
+  if (!s.top && !s.bottom) {
+    P('bottom', defaultBottom() + 'px');
+    P('top', 'auto');
+  }
+  // 最大高度按当前底部/顶部位置计算，保证不顶出屏幕
+  let offset = 12;
+  if (s.top && s.top !== 'auto') offset = Math.max(0, parseFloat(s.top) || 0) + 12;
+  else if (s.bottom && s.bottom !== 'auto') offset = Math.max(0, parseFloat(s.bottom) || 0) + 12;
+  P('max-height', Math.max(240, Math.round(v.h - offset)) + 'px');
+
+  try {
+    const q = root.getBoundingClientRect();
+    const inside = q.width > 0 && q.height > 0 && q.bottom > 0 && q.right > 0 && q.top < v.h && q.left < v.w;
+    if (!inside) {
+      P('left', Math.max(0, Math.round((v.w - (q.width || 360)) / 2)) + 'px');
+      P('top', Math.max(0, Math.round((v.h - (q.height || 520)) / 4)) + 'px');
+      P('right', 'auto');
+      P('bottom', 'auto');
+    }
+  } catch (e) { /* ignore */ }
+
+  const frame = root.querySelector('.jr-frame');
+  if (frame) {
+    const fs = frame.style;
+    const FP = (k, val) => { try { fs.setProperty(k, val, 'important'); } catch (e) { /* ignore */ } };
+    FP('display', 'flex'); FP('flex-direction', 'column'); FP('height', '100%');
+    FP('max-height', '100%'); FP('min-height', '0'); FP('overflow', 'hidden'); FP('transform', 'none');
+  }
+  const bodyEl = root.querySelector('.jr-body');
+  if (bodyEl) { try { bodyEl.style.overflowY = 'auto'; } catch (e) { /* ignore */ } }
+  return true;
+}
+
+function clearLockStyles() {
+  if (!root) return;
+  const keys = ['position', 'top', 'left', 'right', 'bottom', 'inset', 'margin', 'width', 'height', 'min-height', 'max-height', 'max-width', 'transform', 'transition', 'animation', 'visibility', 'opacity', 'display', 'z-index', 'overflow', 'resize', 'border-radius'];
+  keys.forEach(k => { try { root.style.removeProperty(k); } catch (e) { /* ignore */ } });
+  const frame = root.querySelector('.jr-frame');
+  if (frame) {
+    const fk = ['display', 'flex-direction', 'height', 'max-height', 'min-height', 'overflow', 'transform'];
+    fk.forEach(k => { try { frame.style.removeProperty(k); } catch (e) { /* ignore */ } });
+  }
+}
+
+function resetPanelPosition() {
+  if (!root) return;
+  ['left', 'top', 'right', 'bottom', 'width', 'height'].forEach(k => { try { root.style.removeProperty(k); } catch (e) { /* ignore */ } });
+}
+
+// 样式表被主题盖住时的保底布局：直接写内联样式并重新锁位
+function applyEmergencyLayout() {
+  if (!root) return;
+  const hostEl = document.documentElement || document.body;
+  if (hostEl && root.parentNode === hostEl && hostEl.lastElementChild !== root) {
+    hostEl.appendChild(root);
+  }
+  lockPanelToViewport();
+}
+
+// 「读者反响」开关走这里：确保一定展开、一定在屏幕上
+function forceOpenPanel() {
+  if (!ensurePanel() || !root) {
+    notify('error', '读者面板挂载失败，请刷新页面后重试');
+    return;
+  }
+  ui.open = true;
+  ui.unseen = 0;
+  root.classList.remove('jr-collapsed');
+  render();
+
+  setTimeout(() => {
+    if (!root) return;
+    if (!panelHittable()) {
+      resetPanelPosition();
+      applyEmergencyLayout();
+      render();
+      setTimeout(() => {
+        if (!root) return;
+        if (!panelInViewport()) {
+          resetPanelPosition();
+          lockPanelToViewport();
+          render();
+        }
+        if (!panelInViewport()) {
+          let rr = 'size=0x0';
+          try {
+            const q = root.getBoundingClientRect();
+            rr = 'rect=' + Math.round(q.width) + 'x' + Math.round(q.height) + ' @' + Math.round(q.left) + ',' + Math.round(q.top);
+          } catch (e) { /* ignore */ }
+          notify('warning', '读者面板没能显示，请刷新页面后再点一次「读者反响」（诊断：' + rr + '）');
+        }
+      }, 150);
+    }
+  }, 60);
+}
+
+function shellHTML() {
+  const tabs = TABS.map(t => '<button data-tab="' + esc(t.id) + '">' + esc(t.label) + '</button>').join('');
+  return [
+    '<div class="jr-frame">',
+    '  <div class="jr-head" id="jr-head">',
+    '    <div class="jr-brand">',
+    '      <span class="jr-logo">JUMP</span>',
+    '      <span class="jr-brand-sub">读者反响</span>',
+    '    </div>',
+    '    <div class="jr-head-btns">',
+    '      <button class="jr-icon-btn" data-act="open-update" title="更新一话">＋</button>',
+    '      <button class="jr-icon-btn" data-act="refresh" title="刷新">⟳</button>',
+    '      <button class="jr-icon-btn" data-act="collapse" title="收起">▾</button>',
+    '    </div>',
+    '  </div>',
+    '  <div class="jr-meta" id="jr-meta"></div>',
+    '  <div class="jr-tabs" id="jr-tabs">' + tabs + '</div>',
+    '  <div class="jr-body" id="jr-body"></div>',
+    '</div>',
+  ].join('');
+}
+
+// ============================================================
+// 面板：渲染
+// ============================================================
+function render() {
+  if (root) {
+    root.classList.toggle('jr-collapsed', !ui.open);
+    if (ui.open) lockPanelToViewport();
+    else clearLockStyles();
+    renderMeta();
+    renderTabs();
+    renderBody();
+  }
+  renderEntryBar();
+}
+
+function renderMeta() {
+  if (!root) return;
+  const el = root.querySelector('#jr-meta');
+  if (!el) return;
+  const st = state || { chapters: [], chapter: 0, armed: false, nextAt: 0, lastMsg: 0 };
+  const latest = st.chapters && st.chapters[0];
+  const title = currentTitle(st);
+
+  let left = '<span class="jr-meta-title">《' + esc(title) + '》</span>';
+  left += '<span class="jr-meta-ch">' + (latest ? '第' + latest.no + '话' : '尚未创刊') + '</span>';
+
+  let right = '';
+  if (latest) {
+    const d = num(latest.stats.delta, 0);
+    const arrow = d > 0 ? '▲' + d : (d < 0 ? '▼' + Math.abs(d) : '—');
+    const cls = d > 0 ? 'up' : (d < 0 ? 'down' : 'flat');
+    right += '<span class="jr-rank">顺位 #' + latest.stats.rank + ' <i class="' + cls + '">' + arrow + '</i></span>';
+  }
+
+  let auto = '';
+  if (!st.armed) {
+    auto = '<span class="jr-auto off">自动更新：首更后启动</span>';
+  } else if (!settings.autoUpdate) {
+    auto = '<span class="jr-auto off">自动更新：已关闭</span>';
+  } else {
+    const remain = Math.max(0, num(st.nextAt, 0) - getLastId());
+    const total = Math.max(1, num(st.nextAt, 0) - num(st.lastMsg, 0));
+    const pct = Math.round((1 - remain / total) * 100);
+    auto = '<span class="jr-auto">下期还有 <b>' + remain + '</b> 楼</span>' +
+      '<span class="jr-progress"><i style="width:' + Math.min(100, Math.max(0, pct)) + '%"></i></span>';
+  }
+
+  el.innerHTML =
+    '<div class="jr-meta-row">' + left + right + '</div>' +
+    '<div class="jr-meta-row jr-meta-auto">' + auto + '</div>';
+}
+
+function renderTabs() {
+  if (!root) return;
+  const el = root.querySelector('#jr-tabs');
+  if (!el) return;
+  const btns = el.querySelectorAll('button[data-tab]');
+  for (let i = 0; i < btns.length; i++) {
+    btns[i].classList.toggle('active', btns[i].getAttribute('data-tab') === ui.tab);
+  }
+}
+
+function renderBody() {
+  if (!root) return;
+  const el = root.querySelector('#jr-body');
+  if (!el) return;
+  if (ui.busy) {
+    el.innerHTML =
+      '<div class="jr-busy">' +
+      '  <div class="jr-spinner"></div>' +
+      '  <div class="jr-busy-title" id="jr-busy-text">' + esc(ui.busyText || BUSY_TEXTS[0]) + '</div>' +
+      '  <div class="jr-busy-sub">正在生成弹幕、论坛帖与本周顺位</div>' +
+      '</div>';
+    return;
+  }
+
+  const st = state || { chapters: [] };
+  const tab = TABS.find(t => t.id === ui.tab) || TABS[0];
+  let html = '';
+  if (ui.error) {
+    html += '<div class="jr-error"><div class="jr-error-title">生成失败</div><div class="jr-error-body">' + esc(ui.error) + '</div>' +
+      '<button class="jr-btn primary" data-act="retry">重试</button></div>';
+  }
+
+  // 还没更新过时也能进设置页（先填作品名、调节奏再创刊）
+  if ((!st.chapters || st.chapters.length === 0) && tab.id !== 'settings') {
+    html += emptyHTML();
+    el.innerHTML = html;
+    return;
+  }
+
+  html += tab.render(st);
+  el.innerHTML = html;
+
+  if (tab.id === 'danmaku' && settings.danmakuAnim) {
+    const c = currentChapter(st);
+    const list = (c && c.danmaku) || [];
+    setTimeout(() => playDanmaku(list), 60);
+  }
+}
+
+function currentChapter(st) {
+  if (!st || !st.chapters || !st.chapters.length) return null;
+  if (ui.viewNo !== null && ui.viewNo !== undefined) {
+    for (let i = 0; i < st.chapters.length; i++) {
+      if (st.chapters[i].no === ui.viewNo) return st.chapters[i];
+    }
+  }
+  return st.chapters[0];
+}
+
+function emptyHTML() {
+  return [
+    '<div class="jr-empty">',
+    '  <div class="jr-empty-logo">JUMP</div>',
+    '  <h3>本作还没有更新记录</h3>',
+    '  <p>点下面的按钮，把最近一段剧情做成「新一话」，看看读者们会怎么炸锅。</p>',
+    '  <button class="jr-btn primary jr-empty-btn" data-act="open-update">更新一话</button>',
+    '  <ul class="jr-tips">',
+    '    <li>手动更新一次后，自动更新会按周更节奏接管</li>',
+    '    <li>每话会生成弹幕、论坛帖、人气值和 JUMP 顺位</li>',
+    '    <li>数据按聊天保存，换聊天会重新开始</li>',
+    '  </ul>',
+    '</div>',
+  ].join('');
+}
+
+// ---------- 本话 ----------
+function viewChapter(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const isLatest = st.chapters[0] && st.chapters[0].no === c.no;
+  const options = st.chapters.map(ch =>
+    '<option value="' + ch.no + '"' + (ch.no === c.no ? ' selected' : '') + '>第' + ch.no + '话 · ' + esc(ch.title) + '</option>'
+  ).join('');
+
+  let html = '';
+  html += '<div class="jr-chapter-toolbar">';
+  html += '  <select class="jr-select jr-chapter-select" id="jr-chapter-select">' + options + '</select>';
+  if (!isLatest) html += '  <button class="jr-btn jr-mini" data-act="go-latest">回到最新</button>';
+  html += '</div>';
+
+  html += '<article class="jr-chapter' + (c.hiatus ? ' is-hiatus' : '') + '">';
+  html += '  <div class="jr-chapter-top">';
+  html += '    <span><span class="jr-chapter-no">第 ' + c.no + ' 话</span>' + (c.hiatus ? '<span class="jr-hiatus-badge">休刊</span>' : '') + '</span>';
+  html += '    <span class="jr-chapter-rank">顺位 #' + c.stats.rank + '</span>';
+  html += '  </div>';
+  html += '  <h2 class="jr-chapter-title">' + esc(c.title) + '</h2>';
+  if (c.summary) html += '  <p class="jr-chapter-summary">' + esc(c.summary) + '</p>';
+  if (c.trending && c.trending.length) {
+    html += '<div class="jr-tags">' + c.trending.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
+  }
+  if (c.highlights && c.highlights.length) {
+    html += '<div class="jr-block"><div class="jr-block-title">本话看点</div><ul class="jr-hl">';
+    c.highlights.forEach(h => { html += '<li>' + esc(h) + '</li>'; });
+    html += '</ul></div>';
+  }
+  if (c.cliffhanger) {
+    html += '<div class="jr-cliff"><span>下话预告</span>' + esc(c.cliffhanger) + '</div>';
+  }
+  if (c.editorNote) {
+    html += '<div class="jr-editor">编辑点评：「' + esc(c.editorNote) + '」</div>';
+  }
+  html += '  <div class="jr-chapter-foot">';
+  html += '    <span>投票 ' + fmtNum(c.stats.votes) + '</span>';
+  html += '    <span>人气值 ' + c.stats.popularity + '</span>';
+  html += '    <button class="jr-btn jr-mini" data-act="regen" data-no="' + c.no + '">重roll本话</button>';
+  html += '  </div>';
+  html += '</article>';
+
+  html += '<div class="jr-quick">';
+  html += '  <button class="jr-btn" data-tab="danmaku">看弹幕 (' + (c.danmaku || []).length + ')</button>';
+  html += '  <button class="jr-btn" data-tab="forum">逛论坛 (' + (c.posts || []).length + ')</button>';
+  html += '</div>';
+  return html;
+}
+
+// ---------- 弹幕 ----------
+function viewDanmaku(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const list = c.danmaku || [];
+  let html = '';
+  html += '<div class="jr-dm-stage" id="jr-dm-stage"></div>';
+  html += '<div class="jr-dm-toolbar">';
+  html += '  <button class="jr-btn jr-mini" data-act="play-dm">▶ 重播弹幕</button>';
+  html += '  <span class="jr-dim">第' + c.no + '话 · 共 ' + list.length + ' 条</span>';
+  html += '</div>';
+  if (!list.length) {
+    html += '<div class="jr-dim jr-pad">这一话还没有弹幕，试试重roll本话。</div>';
+  } else {
+    html += '<div class="jr-dm-list">';
+    list.forEach(d => {
+      html += '<div class="jr-dm-row"><span class="jr-dm-at">' + esc(d.at) + '</span>' +
+        '<span class="jr-dm-text tone-' + d.tone + '">' + esc(d.text) + '</span></div>';
+    });
+    html += '</div>';
+  }
+  return html;
+}
+
+function playDanmaku(list) {
+  if (!root) return;
+  const stage = root.querySelector('#jr-dm-stage');
+  if (!stage) return;
+  stage.innerHTML = '';
+  const items = (list || []).slice(0, 20);
+  items.forEach((d, i) => {
+    const el = document.createElement('span');
+    el.className = 'jr-dm-item tone-' + d.tone;
+    el.textContent = d.text;
+    el.style.top = (6 + (i % 6) * 20) + 'px';
+    el.style.animationDuration = (7 + Math.random() * 5).toFixed(2) + 's';
+    el.style.animationDelay = (i * 0.45).toFixed(2) + 's';
+    stage.appendChild(el);
+  });
+}
+
+// ---------- 论坛 ----------
+function viewForum(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const posts = c.posts || [];
+  let html = '';
+
+  if (c.trending && c.trending.length) {
+    html += '<div class="jr-hot-tags">' + c.trending.map(t => '<span class="jr-hot-tag">' + esc(t) + '</span>').join('') + '</div>';
+  }
+
+  const counts = { all: posts.length };
+  BOARDS.forEach(b => { counts[b] = 0; });
+  posts.forEach(p => { counts[p.board] = (counts[p.board] || 0) + 1; });
+
+  html += '<div class="jr-board-filter">';
+  html += '<button class="jr-chip' + (ui.board === 'all' ? ' active' : '') + '" data-board="all">全部 ' + counts.all + '</button>';
+  BOARDS.forEach(b => {
+    if (!counts[b]) return;
+    html += '<button class="jr-chip' + (ui.board === b ? ' active' : '') + '" data-board="' + b + '">' + b + ' ' + counts[b] + '</button>';
+  });
+  html += '</div>';
+
+  const filtered = ui.board === 'all' ? posts : posts.filter(p => p.board === ui.board);
+  if (!filtered.length) {
+    html += '<div class="jr-dim jr-pad">这个板块暂时没有人发帖。</div>';
+    return html;
+  }
+
+  filtered.forEach((p, idx) => {
+    html += renderPost(p, idx);
+  });
+  return html;
+}
+
+function renderPost(p) {
+  const color = BOARD_COLORS[p.board] || '#e60012';
+  const hot = p.likes >= 600;
+  let html = '<article class="jr-post" style="border-left-color:' + color + '">';
+  html += '  <div class="jr-post-head">';
+  html += '    <span class="jr-avatar" style="background:' + avatarColor(p.author) + '">' + avatarOf(p.author) + '</span>';
+  html += '    <div class="jr-post-who"><div class="jr-author">@' + esc(p.author) + '</div>' +
+    '<div class="jr-post-sub">Lv.' + levelOf(p.author) + ' · ' + esc(p.board) + '区' + (p.tag ? ' · ' + esc(p.tag) : '') + '</div></div>';
+  html += '    <span class="jr-like">👍 ' + fmtLikes(p.likes) + (hot ? ' 🔥' : '') + '</span>';
+  html += '  </div>';
+  html += '  <h3 class="jr-post-title">' + esc(p.title) + '</h3>';
+  if (p.body) html += '  <div class="jr-post-body">' + escBr(p.body) + '</div>';
+  if (p.replies && p.replies.length) {
+    html += '  <details class="jr-replies"><summary>查看 ' + p.replies.length + ' 条回复</summary>';
+    p.replies.forEach(r => {
+      html += '<div class="jr-reply"><span class="jr-reply-author">@' + esc(r.author) + '</span>' +
+        '<span class="jr-reply-body">' + escBr(r.body) + '</span>' +
+        '<span class="jr-reply-like">👍 ' + fmtLikes(r.likes) + '</span></div>';
+    });
+    html += '  </details>';
+  } else {
+    html += '  <div class="jr-post-sub jr-pad-top">还没有回复</div>';
+  }
+  html += '</article>';
+  return html;
+}
+
+// ---------- 数据 ----------
+function viewStats(st) {
+  const c = currentChapter(st);
+  if (!c) return emptyHTML();
+  const chapters = st.chapters.slice(0, 10).slice().reverse();
+
+  let praise = 0;
+  let neutral = 0;
+  let negative = 0;
+  (c.posts || []).forEach(p => {
+    if (p.board === '黑泥') negative++;
+    else if (p.board === '战力' || p.board === '匿名') neutral++;
+    else praise++;
+  });
+  const total = Math.max(1, praise + neutral + negative);
+  const pct = n => Math.round(n / total * 100);
+
+  let html = '<div class="jr-stat-grid">';
+  html += '  <div class="jr-stat"><div class="jr-dim">本话人气值</div><div class="jr-stat-num">' + c.stats.popularity + '<small>/100</small></div>' +
+    '<div class="jr-gauge"><i style="width:' + c.stats.popularity + '%"></i></div></div>';
+  html += '  <div class="jr-stat"><div class="jr-dim">JUMP 顺位</div><div class="jr-stat-num">#' + c.stats.rank + '</div>' +
+    '<div class="jr-dim">' + deltaText(c.stats.delta) + '</div></div>';
+  html += '  <div class="jr-stat"><div class="jr-dim">本话投票</div><div class="jr-stat-num">' + fmtNum(c.stats.votes) + '</div>' +
+    '<div class="jr-dim">读者调查</div></div>';
+  html += '  <div class="jr-stat"><div class="jr-dim">累计话数</div><div class="jr-stat-num">' + st.chapters.length + '</div>' +
+    '<div class="jr-dim">已收录反响</div></div>';
+  html += '</div>';
+
+  html += '<div class="jr-block"><div class="jr-block-title">人气值走势</div>';
+  html += '<div class="jr-bars">';
+  chapters.forEach(ch => {
+    const h = Math.max(4, ch.stats.popularity);
+    const cls = ch.no === c.no ? ' current' : '';
+    html += '<div class="jr-bar' + cls + '" title="第' + ch.no + '话 人气' + ch.stats.popularity + ' 顺位#' + ch.stats.rank + '">' +
+      '<i style="height:' + h + '%"></i><span>' + ch.no + '</span></div>';
+  });
+  html += '</div></div>';
+
+  html += '<div class="jr-block"><div class="jr-block-title">读者情绪</div>';
+  html += '<div class="jr-senti">';
+  html += '  <div class="jr-senti-bar"><i class="good" style="width:' + pct(praise) + '%"></i><i class="mid" style="width:' + pct(neutral) + '%"></i><i class="bad" style="width:' + pct(negative) + '%"></i></div>';
+  html += '  <div class="jr-senti-legend"><span>好评 ' + pct(praise) + '%</span><span>中立 ' + pct(neutral) + '%</span><span>差评 ' + pct(negative) + '%</span></div>';
+  html += '</div></div>';
+
+  html += '<div class="jr-block"><div class="jr-block-title">本周热评</div>';
+  const top = (c.posts || []).slice().sort((a, b) => b.likes - a.likes)[0];
+  if (top) {
+    html += '<div class="jr-quote">「' + esc(top.title) + '」<br><span class="jr-dim">—— @' + esc(top.author) + ' · 👍 ' + fmtLikes(top.likes) + '</span></div>';
+  } else {
+    html += '<div class="jr-dim">还没有数据。</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function deltaText(d) {
+  if (d > 0) return '较上周 ▲' + d + ' 位';
+  if (d < 0) return '较上周 ▼' + Math.abs(d) + ' 位';
+  return '与上周持平';
+}
+
+// ---------- 设置 ----------
+function viewSettings(st) {
+  const paceOpts = Object.keys(PACES).map(k =>
+    '<option value="' + k + '"' + (settings.pace === k ? ' selected' : '') + '>' + PACES[k].label + '</option>'
+  ).join('');
+  const armed = ui.clearArmedAt > Date.now();
+
+  let html = '';
+  html += '<div class="jr-form">';
+  html += '  <label class="jr-field"><span>作品名（留空则用角色卡名）</span>' +
+    '<input class="jr-input" data-set="mangaTitle" value="' + esc(settings.mangaTitle) + '" placeholder="' + esc(cardName() || '例如：转生成为反派的我') + '"></label>';
+
+  html += '  <label class="jr-field"><span>更新节奏</span><select class="jr-select" data-set="pace">' + paceOpts + '</select></label>';
+
+  html += '  <label class="jr-field"><span>休刊概率：<b id="jr-hiatus-val">' + settings.hiatusChance + '%</b></span>' +
+    '<input class="jr-range" type="range" min="0" max="30" step="1" data-set="hiatusChance" value="' + settings.hiatusChance + '"></label>';
+
+  html += '  <label class="jr-check"><input type="checkbox" data-set="autoUpdate"' + (settings.autoUpdate ? ' checked' : '') + '><span>自动更新（按周更节奏 + 剧情线索触发）</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="danmakuAnim"' + (settings.danmakuAnim ? ' checked' : '') + '><span>弹幕滚动动画</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="usePreset"' + (settings.usePreset ? ' checked' : '') + '><span>使用当前预设生成（默认用干净上下文，JSON 更稳）</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="postToChat"' + (settings.postToChat ? ' checked' : '') + '><span>更新时在聊天里留一条公告</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="compact"' + (settings.compact ? ' checked' : '') + '><span>精简生成（帖子和弹幕更少，省 token，适合回复长度受限的预设）</span></label>';
+  html += '</div>';
+
+  html += '<div class="jr-block"><div class="jr-block-title">数据</div>';
+  html += '  <div class="jr-row">';
+  html += '    <button class="jr-btn" data-act="export">导出反响 JSON</button>';
+  html += '    <button class="jr-btn ' + (armed ? 'danger' : '') + '" data-act="clear">' + (armed ? '再点一次确认清空' : '清空本聊天数据') + '</button>';
+  html += '  </div>';
+  html += '  <p class="jr-dim jr-pad-top">共收录 ' + (st.chapters ? st.chapters.length : 0) + ' 话。数据保存在当前聊天的元数据 <code>' + CHAT_KEY + '</code> 中（按聊天保存）。</p>';
+  html += '</div>';
+
+  html += '<div class="jr-block"><div class="jr-block-title">使用提示</div>';
+  html += '  <ul class="jr-tips">';
+  html += '    <li>「更新一话」会调用一次 AI 生成，建议手动更新一次后再开自动。</li>';
+  html += '    <li>自动更新不会打断你的正文生成；如果模型正忙，稍后会自动再试。</li>';
+  html += '    <li>生成不稳定时，点本话页的「重roll本话」重新生成同一话。</li>';
+  html += '    <li>入口是输入框上方的 <b>读者反响</b> 开关；更新请使用面板右上角的 <b>＋</b>。</li>';
+  html += '  </ul>';
+  html += '</div>';
+  html += '<div class="jr-about">少年JUMP·读者反响 v' + VERSION + ' · 数据按聊天保存</div>';
+  return html;
+}
+
+// 标签页注册表：以后要加「老福特」「AO3」等社区页面，在这里加一项即可
+const TABS = [
+  { id: 'chapter', label: '本话', render: viewChapter },
+  { id: 'danmaku', label: '弹幕', render: viewDanmaku },
+  { id: 'forum', label: '论坛', render: viewForum },
+  { id: 'stats', label: '数据', render: viewStats },
+  { id: 'settings', label: '设置', render: viewSettings },
+];
+
+// ============================================================
+// 面板：事件
+// ============================================================
+function bindPanel() {
+  root.addEventListener('click', onRootClick);
+  root.addEventListener('change', onRootChange);
+  root.addEventListener('input', onRootInput);
+  root.addEventListener('focusin', syncPanelKeyboard);
+  root.addEventListener('focusout', () => setTimeout(syncPanelKeyboard, 200));
+  bindDrag();
+}
+
+function onRootClick(e) {
+  const tabBtn = e.target.closest('[data-tab]');
+  if (tabBtn && root.contains(tabBtn)) {
+    ui.tab = tabBtn.getAttribute('data-tab');
+    render();
+    return;
+  }
+
+  const boardBtn = e.target.closest('[data-board]');
+  if (boardBtn && root.contains(boardBtn)) {
+    ui.board = boardBtn.getAttribute('data-board');
+    render();
+    return;
+  }
+
+  const el = e.target.closest('[data-act]');
+  if (!el || !root.contains(el)) return;
+  const act = el.getAttribute('data-act');
+
+  if (act === 'expand') {
+    forceOpenPanel();
+  } else if (act === 'collapse') {
+    ui.open = false;
+    render();
+  } else if (act === 'refresh') {
+    state = loadState() || state || freshState();
+    render();
+  } else if (act === 'open-update') {
+    openUpdateModal();
+  } else if (act === 'retry') {
+    runUpdate(ui.lastOpts || { auto: false });
+  } else if (act === 'play-dm') {
+    const c = currentChapter(state);
+    playDanmaku(c ? c.danmaku : []);
+  } else if (act === 'go-latest') {
+    ui.viewNo = null;
+    render();
+  } else if (act === 'regen') {
+    const no = num(el.getAttribute('data-no'), 0);
+    const old = state && state.chapters ? state.chapters.filter(c => c.no === no)[0] : null;
+    if (no) runUpdate({ replace: true, no: no, hiatus: !!(old && old.hiatus) });
+  } else if (act === 'export') {
+    exportData();
+  } else if (act === 'clear') {
+    if (Date.now() < ui.clearArmedAt) {
+      clearData();
+    } else {
+      ui.clearArmedAt = Date.now() + 3200;
+      notify('warning', '再点一次「确认清空」才会删除本聊天的反响记录');
+      render();
+    }
+  }
+}
+
+function onRootInput(e) {
+  const el = e.target;
+  if (el && el.getAttribute && el.getAttribute('data-set') === 'hiatusChance') {
+    const v = root.querySelector('#jr-hiatus-val');
+    if (v) v.textContent = el.value + '%';
+  }
+}
+
+function onRootChange(e) {
+  const el = e.target;
+  if (!el || !el.getAttribute) return;
+
+  if (el.id === 'jr-chapter-select') {
+    ui.viewNo = num(el.value, null);
+    render();
+    return;
+  }
+
+  const key = el.getAttribute('data-set');
+  if (!key) return;
+
+  if (el.type === 'checkbox') settings[key] = !!el.checked;
+  else if (el.type === 'number' || el.type === 'range') settings[key] = Number(el.value);
+  else settings[key] = el.value;
+
+  if (key === 'hiatusChance') settings[key] = clamp(settings[key], 0, 40);
+  saveSettings();
+  render();
+}
+
+function bindDrag() {
+  const head = root.querySelector('#jr-head');
+  if (!head) return;
+  let drag = null;
+
+  function begin(x, y) {
+    const rect = root.getBoundingClientRect();
+    if (rect.width < 60) return false;          // 收起态/未渲染时不拖
+    drag = { dx: x - rect.left, dy: y - rect.top, moved: false };
+    root.style.left = rect.left + 'px';
+    root.style.top = rect.top + 'px';
+    root.style.right = 'auto';
+    root.style.bottom = 'auto';
+    return true;
+  }
+  function to(x, y) {
+    if (!drag) return;
+    drag.moved = true;
+    const w = root.offsetWidth, h = root.offsetHeight, view = vp();
+    // 边界钳制：保证标题栏始终留在屏幕内，手机小屏也拖不丢
+    const left = Math.min(view.w - 80, Math.max(80 - w, x - drag.dx));
+    const top = Math.min(view.h - 40, Math.max(0, y - drag.dy));
+    root.style.left = left + 'px';
+    root.style.top = top + 'px';
+  }
+  function done() { if (drag) { drag = null; savePosition(); } }
+
+  // 鼠标拖动
+  head.addEventListener('mousedown', ev => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest('button')) return;
+    if (!begin(ev.clientX, ev.clientY)) return;
+    ev.preventDefault();
+    const m = e => to(e.clientX, e.clientY);
+    const u = () => { document.removeEventListener('mousemove', m); document.removeEventListener('mouseup', u); done(); };
+    document.addEventListener('mousemove', m);
+    document.addEventListener('mouseup', u);
+  });
+
+  // 触摸拖动
+  head.addEventListener('touchstart', ev => {
+    if (ev.target.closest('button')) return;
+    const t = ev.touches[0]; if (!t) return;
+    begin(t.clientX, t.clientY);
+  }, { passive: true });
+  head.addEventListener('touchmove', ev => {
+    if (!drag) return;
+    const t = ev.touches[0]; if (!t) return;
+    to(t.clientX, t.clientY);
+    ev.preventDefault();
+  }, { passive: false });
+  head.addEventListener('touchend', done);
+  head.addEventListener('touchcancel', done);
+}
+
+function savePosition() {
+  try {
+    if (!root) return;
+    localStorage.setItem(POS_KEY, JSON.stringify({ left: root.style.left, top: root.style.top }));
+  } catch (e) { /* ignore */ }
+}
+
+function restorePosition() {
+  try {
+    const raw = localStorage.getItem(POS_KEY);
+    if (!raw) return;
+    const p = JSON.parse(raw);
+    if (!p || !p.left || !p.top) return;
+    // 位置可能来自更大的窗口，夹回视口内，避免面板跑到屏幕外
+    const v = vp();
+    const rw = root.offsetWidth || 400;
+    const rh = root.offsetHeight || 640;
+    let x = parseFloat(p.left);
+    let y = parseFloat(p.top);
+    if (!isFinite(x) || !isFinite(y)) return;
+    x = Math.min(Math.max(0, x), Math.max(0, v.w - rw - 8));
+    y = Math.min(Math.max(0, y), Math.max(0, v.h - Math.min(rh, v.h - 24) - 8));
+    root.style.left = x + 'px';
+    root.style.top = y + 'px';
+    root.style.right = 'auto';
+    root.style.bottom = 'auto';
+  } catch (e) { /* ignore */ }
+}
+
+// ============================================================
+// 更新弹窗
+// ============================================================
+let modalViewportCleanup = null;
+
+function bindModalViewport(mask) {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  const apply = () => {
+    try {
+      mask.style.top = vv.offsetTop + 'px';
+      mask.style.left = vv.offsetLeft + 'px';
+      mask.style.width = vv.width + 'px';
+      mask.style.height = vv.height + 'px';
+      mask.style.right = 'auto';
+      mask.style.bottom = 'auto';
+      mask.style.setProperty('--jr-vh', vv.height + 'px');
+    } catch (e) { /* ignore */ }
+  };
+  apply();
+  vv.addEventListener('resize', apply);
+  vv.addEventListener('scroll', apply);
+  modalViewportCleanup = () => {
+    try {
+      vv.removeEventListener('resize', apply);
+      vv.removeEventListener('scroll', apply);
+    } catch (e) { /* ignore */ }
+    modalViewportCleanup = null;
+  };
+}
+
+function openUpdateModal() {
+  ensurePanel();
+  if (document.getElementById(MODAL_ID)) return;
+  const st = ensureState();
+  const no = num(st.chapter, 0) + 1;
+
+  const mask = document.createElement('div');
+  mask.id = MODAL_ID;
+  mask.innerHTML = [
+    '<div class="jr-modal">',
+    '  <div class="jr-modal-head"><span class="jr-modal-logo">JUMP</span> 确认更新 · 第' + no + '话</div>',
+    '  <div class="jr-modal-body">',
+    '    <p class="jr-modal-tip">把最近一段剧情当作本话内容。也可以补充本话要点，让读者反应更准。</p>',
+    '    <label class="jr-field"><span>本话要点（可选）</span>',
+    '      <textarea class="jr-textarea" id="jr-modal-note" placeholder="例：主角在雨中对宿敌摊牌，觉醒第二形态；结尾镜头给到天台上的神秘人。"></textarea></label>',
+    '    <label class="jr-field"><span>章节标题（可选）</span>',
+    '      <input class="jr-input" id="jr-modal-title" placeholder="留空由 AI 拟定"></label>',
+    '    <div class="jr-modal-note">将调用一次 AI 生成读者反响，约 3~6k tokens。</div>',
+    '  </div>',
+    '  <div class="jr-modal-actions">',
+    '    <button class="jr-btn" data-mact="cancel">取消</button>',
+    '    <button class="jr-btn" data-mact="hiatus">本周休刊</button>',
+    '    <button class="jr-btn primary" data-mact="confirm">确认更新</button>',
+    '  </div>',
+    '</div>',
+  ].join('');
+  // 弹窗也挂到 <html> 下，避免 body 带 transform 时 fixed 弹窗错位
+  (document.documentElement || document.body).appendChild(mask);
+  bindModalViewport(mask);
+
+  mask.addEventListener('click', ev => {
+    if (ev.target === mask) { closeModal(); return; }
+    const btn = ev.target.closest('[data-mact]');
+    if (!btn) return;
+    const act = btn.getAttribute('data-mact');
+    if (act === 'cancel') { closeModal(); return; }
+    if (act === 'confirm') {
+      const note = (mask.querySelector('#jr-modal-note').value || '').trim();
+      const titleHint = (mask.querySelector('#jr-modal-title').value || '').trim();
+      closeModal();
+      runUpdate({ auto: false, note: note, titleHint: titleHint });
+      return;
+    }
+    if (act === 'hiatus') {
+      closeModal();
+      runUpdate({ auto: false, hiatus: true });
+    }
+  });
+}
+
+function closeModal() {
+  if (modalViewportCleanup) modalViewportCleanup();
+  const m = document.getElementById(MODAL_ID);
+  if (m && m.parentNode) m.parentNode.removeChild(m);
+}
+
+// ============================================================
+// 数据管理
+// ============================================================
+function exportData() {
+  const st = loadState() || state;
+  if (!st) return;
+  try {
+    const blob = new Blob([JSON.stringify(st, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    const d = new Date();
+    const stamp = d.getFullYear() + String(d.getMonth() + 1).padStart(2, '0') + String(d.getDate()).padStart(2, '0');
+    const safeTitle = String(currentTitle(st) || '本作').replace(/[\\/:*?"<>|]/g, '_');
+    a.href = URL.createObjectURL(blob);
+    a.download = '读者反响_' + safeTitle + '_' + stamp + '.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); if (a.parentNode) a.parentNode.removeChild(a); }, 1000);
+    notify('success', '已导出反响数据');
+  } catch (e) {
+    notify('error', '导出失败：' + e.message);
+  }
+}
+
+function clearData() {
+  try {
+    const ctx = getCtx();
+    const meta = ctx && ctx.chatMetadata;
+    if (meta) {
+      delete meta[CHAT_KEY];
+      if (meta.variables && typeof meta.variables === 'object') delete meta.variables[CHAT_KEY];
+      if (typeof ctx.saveMetadata === 'function') Promise.resolve(ctx.saveMetadata()).catch(() => { /* ignore */ });
+    }
+  } catch (e) { /* ignore */ }
+  state = freshState();
+  ui.clearArmedAt = 0;
+  ui.viewNo = null;
+  ui.error = '';
+  ui.tab = 'chapter';
+  notify('success', '本聊天的反响记录已清空');
+  render();
+}
+
+// ============================================================
+// 酒馆事件
+// ============================================================
+function onChatChanged() {
+  try {
+    state = loadState() || freshState();
+    ui.viewNo = null;
+    ui.tab = 'chapter';
+    ui.error = '';
+    ui.board = 'all';
+    render();
+  } catch (e) { console.warn('[读者反响] 切换聊天处理失败', e); }
+}
+
+function onMessageReceived(messageId) {
+  setTimeout(() => {
+    try { autoCheck(messageId); } catch (e) { console.warn('[读者反响] 自动更新检查失败', e); }
+  }, 600);
+}
+
+function registerEvents() {
+  try {
+    const ctx = getCtx();
+    if (!ctx || !ctx.eventSource || !ctx.eventTypes) return;
+    ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, onChatChanged);
+    ctx.eventSource.on(ctx.eventTypes.MESSAGE_RECEIVED, onMessageReceived);
+  } catch (e) {
+    console.warn('[读者反响] 事件注册失败', e);
+  }
+}
+
+function unregisterEvents() {
+  try {
+    const ctx = getCtx();
+    if (!ctx || !ctx.eventSource) return;
+    if (typeof ctx.eventSource.removeListener === 'function') {
+      ctx.eventSource.removeListener(ctx.eventTypes.CHAT_CHANGED, onChatChanged);
+      ctx.eventSource.removeListener(ctx.eventTypes.MESSAGE_RECEIVED, onMessageReceived);
+    }
+  } catch (e) { /* ignore */ }
+}
+
+// ============================================================
+// 启动 / 清理
+// ============================================================
+let booted = false;
+let bootRetry = null;
+let bootRetryCount = 0;
+let entryTimer = null;
+let onWindowResize = null;
+
+function onResize() {
+  if (root) {
+    if (vp().w <= 768) {
+      root.style.left = '';
+      root.style.top = '';
+      root.style.right = '';
+      root.style.bottom = '';
+    }
+    syncPanelKeyboard();
+  }
+}
+
+function boot() {
+  if (booted) return;
+  if (typeof SillyTavern === 'undefined' || !SillyTavern || typeof SillyTavern.getContext !== 'function') {
+    bootRetryCount += 1;
+    if (bootRetryCount <= 40 && !bootRetry) {
+      bootRetry = setTimeout(() => { bootRetry = null; boot(); }, 250);
+    } else {
+      console.warn('[读者反响] 未找到 SillyTavern.getContext()，扩展未启动');
+    }
+    return;
+  }
+  booted = true;
+  try {
+    settings = loadSettings();
+    state = loadState() || freshState();
+    // 电脑上已有更新记录时直接展开面板；手机上先收起，点输入框上方开关再展开
+    ui.open = !!(state && state.chapters && state.chapters.length) && vp().w > 768;
+    mountPanel();
+    render();
+    ensureEntryBar();
+    registerEvents();
+
+    // 输入框可能还没渲染出来 / 被酒馆重建：持续检查入口栏是否还在
+    entryTimer = setInterval(() => {
+      try { ensureEntryBar(); } catch (e) { /* ignore */ }
+    }, 2000);
+
+    onWindowResize = onResize;
+    window.addEventListener('resize', onWindowResize);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', onWindowResize);
+  } catch (e) {
+    console.error('[读者反响] 启动失败', e);
+    notify('error', '读者反响扩展启动失败：' + (e && e.message ? e.message : e));
+  }
+}
+
+function cleanup() {
+  if (bootRetry) { clearTimeout(bootRetry); bootRetry = null; }
+  if (entryTimer) { clearInterval(entryTimer); entryTimer = null; }
+  if (autoRetryTimer) { clearTimeout(autoRetryTimer); autoRetryTimer = null; }
+  stopBusyTicker();
+  unregisterEvents();
+  if (onWindowResize) {
+    window.removeEventListener('resize', onWindowResize);
+    if (window.visualViewport) window.visualViewport.removeEventListener('resize', onWindowResize);
+    onWindowResize = null;
+  }
+  closeModal();
+  const bar = document.getElementById(ENTRY_BAR_ID);
+  if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
+  if (root && root.parentNode) root.parentNode.removeChild(root);
+  root = null;
+  booted = false;
+  bootRetryCount = 0;
+}
+
+// ============================================================
+// 生命周期导出（兼容新旧酒馆）
+// ============================================================
+// 新版酒馆（manifest.hooks）：activate / disable / clean
+export function onActivate() { boot(); }
+
+export function onDisable() { cleanup(); }
+
+export function onClean() {
+  try {
+    const ctx = getCtx();
+    if (ctx && ctx.extensionSettings) {
+      delete ctx.extensionSettings[MODULE_NAME];
+      if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+    }
+  } catch (e) { /* ignore */ }
+  try { localStorage.removeItem(POS_KEY); } catch (e) { /* ignore */ }
+}
+
+// 旧版酒馆：只加载脚本、不认 manifest.hooks，模块顶层启动即可
+export function init() { boot(); }
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot, { once: true });
+} else {
+  boot();
+}

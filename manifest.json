@@ -1,0 +1,16 @@
+{
+  "display_name": "读者反响",
+  "loading_order": 100,
+  "js": "index.js",
+  "css": "style.css",
+  "author": "ClawsGO Science Agent",
+  "version": "2.0.0",
+  "homePage": "",
+  "auto_update": false,
+  "description": "少年JUMP·读者反响系统：输入框上方开关打开读者面板，每更新一话根据剧情生成标题、看点、弹幕、论坛帖、人气值与顺位，支持自动更新。",
+  "hooks": {
+    "activate": "onActivate",
+    "disable": "onDisable",
+    "clean": "onClean"
+  }
+}
