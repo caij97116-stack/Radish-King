@@ -1,25 +1,23 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.0.0
+ * 读者反响 · SillyTavern 扩展  v2.1.0
  *
  * 是什么：
- *   给「穿进少年JUMP漫画」类角色卡用的读者社区模拟器。
- *   每更新一话，就根据最近的剧情生成这一话的标题、看点、弹幕、论坛帖、人气值和顺位。
- *   本文件把原酒馆助手脚本 v1.1.3 的完整功能移植为酒馆官方扩展：
- *     - 入口从「酒馆助手脚本栏」改为「输入框上方的开关」（#jr-entry-bar）
- *     - 不再依赖酒馆助手，也不再有沙箱 iframe 问题
- *     - 数据：聊天元数据 chatMetadata.jump_reader_hub（自动迁移旧版 chat_metadata.variables.jump_reader_hub）
- *     - 设置：extensionSettings.reader_hub（首次运行会尝试从旧版脚本变量迁移）
+ *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
+ *   v2.0.0：把原酒馆助手脚本 v1.1.3 的完整功能移植为酒馆官方扩展（入口是输入框上方的开关）。
+ *   v2.1.0：升级第一步——扩展设置面板（平台管理页、跨平台链接开关、翻译开关、生成档位、生图 API 设置）。
+ *     平台注册表见 PLATFORMS；默认只启用「萝卜王」，其他平台（LOFTER / AO3 / Pixiv / X）
+ *     在「设置 → 平台管理」里按需开启。跨平台链接默认关闭，必须在平台管理页手动开启。
  *
  * 怎么触发：
- *   1. 手动：点输入框上方的「JUMP 读者反响」开关打开面板，再点面板右上角的 ＋ 更新一话。
+ *   1. 手动：点输入框上方的开关打开面板，再点面板右上角的 ＋ 更新一话。
  *   2. 自动：剧情正文里出现「新一话 / 休刊 / 人气投票 / 顺位」等线索时触发；
  *      否则按周更节奏，在若干楼之后自动更新（可在设置里调快慢）。
  *
- * 以后想加页面（老福特 / AO3 等）：
- *   在下面的 TABS 注册表里加一项 { id, label, render } 即可，标签栏会自动多出一个页签。
+ * 以后想加页面（平台面板）：
+ *   平台元数据加到 PLATFORMS；标签页加到 TABS；非标签页（如平台管理页）加到 PAGES。
  */
 
-const VERSION = '2.0.0';
+const VERSION = '2.1.0';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';
 const PANEL_ID = 'jump-reader-hub-v2';
@@ -56,6 +54,78 @@ const BUSY_TEXTS = [
   '责任编辑正在写评语…',
 ];
 
+// ============================================================
+// 平台注册表（元数据）
+//   默认只启用 radish（萝卜王，固定启用）；其他平台默认关闭，在「平台管理页」里开启。
+//   status: 'ready' 已可用 / 'soon' 界面已就绪、生成功能后续版本接入
+//   后续接生成时：每个平台的 prompt / normalize / render 按设计方案第 6 节接口扩展，不在核心里写 if (id === 'xxx')
+// ============================================================
+const PLATFORMS = [
+  {
+    id: 'radish', name: '萝卜王', color: '#ff6a00', locked: true, defaultEnabled: true, status: 'ready',
+    intro: '综合内容平台社区：论坛、作品主页、王冠战榜',
+    langNote: '中文为主，可夹英文 / 日文',
+    tokenHint: '约 2.5~4k tokens/话',
+  },
+  {
+    id: 'lofter', name: 'LOFTER', color: '#00b96b', defaultEnabled: false, status: 'soon',
+    intro: '同人创作社区：同人文、同人图',
+    langNote: '中文为主，可夹英文 / 日文',
+    tokenHint: '约 1~2k tokens/话（含译文）',
+  },
+  {
+    id: 'ao3', name: 'AO3', color: '#990000', defaultEnabled: false, status: 'soon',
+    intro: '同人小说档案馆：标签体系、kudos',
+    langNote: 'English 为主，同步生成中文译文',
+    tokenHint: '约 1.5~2.5k tokens/话（含译文）',
+  },
+  {
+    id: 'pixiv', name: 'Pixiv', color: '#0096fa', defaultEnabled: false, status: 'soon',
+    intro: '插画 / 漫画 / 小说投稿站',
+    langNote: '日本語为主，同步生成中文译文',
+    tokenHint: '约 1.5~2.5k tokens/话（含译文）',
+  },
+  {
+    id: 'x', name: 'X', color: '#111111', defaultEnabled: false, status: 'soon',
+    intro: '短推文、转发、串、趋势',
+    langNote: '中文为主，可夹英文 / 日文',
+    tokenHint: '约 1~2k tokens/话（含译文）',
+  },
+];
+
+// 图片生成（可选）：内置画风预设与默认提示词模板（来源见 docs/升级设计方案 6.9）
+// 默认锁定二次元手绘，负面词排除写实真人照片 / 3D，避免「真人感」
+const IMAGE_STYLES = {
+  cel: {
+    label: '赛璐璐动画风（默认）',
+    tags: 'masterpiece, best quality, anime style, anime cel shading, clean black outlines, flat color fill, hard shadow, anime screencap, detailed anime eyes, vibrant hair color, 2D animation, anime key visual',
+    suffix: 'highres, crisp lines, vibrant colors',
+  },
+  painted: {
+    label: '厚涂立绘',
+    tags: 'masterpiece, best quality, anime style, anime game splash art, highly detailed painted illustration, dynamic action pose, cinematic dramatic lighting, jewel-like eyes, ornate accessories',
+    suffix: 'painterly brushstrokes, dramatic light, detailed background',
+  },
+  manga: {
+    label: '漫画分镜',
+    tags: 'masterpiece, best quality, manga, monochrome, screentone, speed lines, dynamic composition, comic panel, inked',
+    suffix: 'black and white, screentone shading, ink lines',
+  },
+  illust: {
+    label: '日系插画',
+    tags: 'masterpiece, best quality, anime style, pixiv trending illustration, vibrant colors, soft lighting, detailed background',
+    suffix: 'detailed background, soft bloom, high saturation',
+  },
+};
+const DEFAULT_IMAGE_TEMPLATE = '{style}, {prompt}, {extra}, {suffix}';
+const DEFAULT_IMAGE_NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits, fused fingers, worst quality, low quality, jpeg artifacts, signature, watermark, username, text, blurry, photorealistic, realistic, real person, photo, photograph, 3d render, 3d, DSLR, western cartoon, semi-realistic, realistic skin';
+const IMAGE_KEY_LS = 'radish_image_key';
+const GENERATION_LEVELS = {
+  compact: '精简 · 只生成主内容（省 token）',
+  standard: '标准 · 主内容 + 已启用平台各 1 次（推荐）',
+  rich: '丰富 · 加剧情切片与回复链扩展',
+};
+
 const DEFAULT_SETTINGS = {
   mangaTitle: '',
   autoUpdate: true,
@@ -66,6 +136,23 @@ const DEFAULT_SETTINGS = {
   postToChat: false,
   compact: false,
   maxContextChars: 1800,
+  // v2.1.0 新增
+  platforms: { radish: true, lofter: false, ao3: false, pixiv: false, x: false },
+  generationLevel: 'standard',
+  crossLinks: false,             // 跨平台链接：默认关闭，在平台管理页手动开启
+  showTranslationDefault: false, // 译文默认收起，点每条内容的「译」按钮才展开
+  realismCheck: true,
+  imageGen: {
+    enabled: false,
+    apiType: 'openai',           // OpenAI 兼容：POST {baseUrl}/images/generations
+    baseUrl: '',
+    model: '',
+    size: '1024x1024',
+    style: 'cel',
+    extraTags: '',
+    template: DEFAULT_IMAGE_TEMPLATE,
+    negative: DEFAULT_IMAGE_NEGATIVE,
+  },
 };
 
 // ============================================================
@@ -235,8 +322,22 @@ function findLegacySettings(root) {
   try { return walk(root, 0); } catch (e) { return null; }
 }
 
+// 把 defaults 里的嵌套对象（platforms / imageGen）逐键补进 target；已有值保留
+function mergeNestedDefaults(target, defaults) {
+  Object.keys(defaults).forEach(k => {
+    const dv = defaults[k];
+    if (dv && typeof dv === 'object' && !Array.isArray(dv)) {
+      const cur = (target[k] && typeof target[k] === 'object' && !Array.isArray(target[k])) ? target[k] : {};
+      target[k] = Object.assign({}, dv, cur);
+    } else if (target[k] === undefined) {
+      target[k] = dv;
+    }
+  });
+  return target;
+}
+
 function loadSettings() {
-  const out = Object.assign({}, DEFAULT_SETTINGS);
+  const out = Object.assign({}, DEFAULT_SETTINGS, { platforms: Object.assign({}, DEFAULT_SETTINGS.platforms), imageGen: Object.assign({}, DEFAULT_SETTINGS.imageGen) });
   try {
     const ctx = getCtx();
     const store = ctx && ctx.extensionSettings;
@@ -263,7 +364,76 @@ function loadSettings() {
   if (!PACES[out.pace]) out.pace = 'standard';
   out.hiatusChance = clamp(out.hiatusChance, 0, 40);
   out.maxContextChars = clamp(out.maxContextChars, 600, 6000);
+  // 嵌套设置补默认值 + 校正
+  mergeNestedDefaults(out, { platforms: DEFAULT_SETTINGS.platforms, imageGen: DEFAULT_SETTINGS.imageGen });
+  // 萝卜王固定启用
+  out.platforms.radish = true;
+  if (!GENERATION_LEVELS[out.generationLevel]) out.generationLevel = 'standard';
+  if (!IMAGE_STYLES[out.imageGen.style]) out.imageGen.style = 'cel';
+  if (!out.imageGen.template) out.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
+  out.crossLinks = !!out.crossLinks;
+  out.showTranslationDefault = !!out.showTranslationDefault;
+  out.imageGen.enabled = !!out.imageGen.enabled;
+  // 旧版本设置缺少新键时，把补全后的设置写回一次，方便后续代码直接读 extensionSettings
+  try {
+    const ctx = getCtx();
+    const store = ctx && ctx.extensionSettings;
+    const saved = store && store[MODULE_NAME];
+    if (saved && typeof saved === 'object' &&
+      (saved.platforms === undefined || saved.imageGen === undefined || saved.generationLevel === undefined)) {
+      store[MODULE_NAME] = Object.assign({}, out);
+      if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+    }
+  } catch (e) { /* ignore */ }
   return out;
+}
+
+// 嵌套键读写：'imageGen.baseUrl' → settings.imageGen.baseUrl
+function setByPath(obj, path, val) {
+  const parts = String(path).split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length - 1; i++) {
+    if (!cur[parts[i]] || typeof cur[parts[i]] !== 'object') cur[parts[i]] = {};
+    cur = cur[parts[i]];
+  }
+  cur[parts[parts.length - 1]] = val;
+}
+
+function getByPath(obj, path, d) {
+  const parts = String(path).split('.');
+  let cur = obj;
+  for (let i = 0; i < parts.length; i++) {
+    if (!cur || typeof cur !== 'object') return d;
+    cur = cur[parts[i]];
+  }
+  return cur === undefined ? d : cur;
+}
+
+// 生图 API 密钥单独存浏览器 localStorage，不写进 extensionSettings / 聊天数据 / 导出
+function loadImageKey() {
+  try { return localStorage.getItem(IMAGE_KEY_LS) || ''; } catch (e) { return ''; }
+}
+function saveImageKey(v) {
+  try {
+    if (v) localStorage.setItem(IMAGE_KEY_LS, v);
+    else localStorage.removeItem(IMAGE_KEY_LS);
+  } catch (e) { /* ignore */ }
+}
+
+// 把一条内容的英文画面标签套进提示词模板 → 最终 prompt（不含负面词）
+function buildImagePrompt(imagePrompt, cfg) {
+  const c = cfg || settings.imageGen || {};
+  const style = IMAGE_STYLES[c.style] || IMAGE_STYLES.cel;
+  const tpl = c.template || DEFAULT_IMAGE_TEMPLATE;
+  return tpl
+    .replace(/\{style\}/g, style.tags)
+    .replace(/\{prompt\}/g, str(imagePrompt))
+    .replace(/\{extra\}/g, str(c.extraTags))
+    .replace(/\{suffix\}/g, style.suffix)
+    .replace(/\s*,\s*(?=,|$)/g, '')   // 去掉空项留下的多余逗号
+    .replace(/^\s*,\s*|\s*,\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function saveSettings() {
@@ -1206,9 +1376,10 @@ function renderTabs() {
   if (!root) return;
   const el = root.querySelector('#jr-tabs');
   if (!el) return;
+  const activeId = ui.tab === 'platforms' ? 'settings' : ui.tab;   // 平台管理页算「设置」下的子页
   const btns = el.querySelectorAll('button[data-tab]');
   for (let i = 0; i < btns.length; i++) {
-    btns[i].classList.toggle('active', btns[i].getAttribute('data-tab') === ui.tab);
+    btns[i].classList.toggle('active', btns[i].getAttribute('data-tab') === activeId);
   }
 }
 
@@ -1227,15 +1398,16 @@ function renderBody() {
   }
 
   const st = state || { chapters: [] };
-  const tab = TABS.find(t => t.id === ui.tab) || TABS[0];
+  const tab = TABS.find(t => t.id === ui.tab) ||
+    (PAGES[ui.tab] ? { id: ui.tab, render: PAGES[ui.tab] } : TABS[0]);
   let html = '';
   if (ui.error) {
     html += '<div class="jr-error"><div class="jr-error-title">生成失败</div><div class="jr-error-body">' + esc(ui.error) + '</div>' +
       '<button class="jr-btn primary" data-act="retry">重试</button></div>';
   }
 
-  // 还没更新过时也能进设置页（先填作品名、调节奏再创刊）
-  if ((!st.chapters || st.chapters.length === 0) && tab.id !== 'settings') {
+  // 还没更新过时也能进设置页 / 平台管理页（先填作品名、调平台，再创刊）
+  if ((!st.chapters || st.chapters.length === 0) && tab.id !== 'settings' && tab.id !== 'platforms') {
     html += emptyHTML();
     el.innerHTML = html;
     return;
@@ -1499,6 +1671,13 @@ function viewSettings(st) {
   const armed = ui.clearArmedAt > Date.now();
 
   let html = '';
+  html += '<div class="jr-block jr-pf-entry">';
+  html += '  <div class="jr-block-title">平台与扩展</div>';
+  html += '  <p class="jr-dim">默认只启用「萝卜王」。其他平台（LOFTER / AO3 / Pixiv / X）、跨平台链接、翻译显示、生成档位、图片生成 API 都在<b>平台管理页</b>里设置。</p>';
+  html += '  <div class="jr-row"><button class="jr-btn primary" data-act="open-platforms">打开平台管理页</button></div>';
+  html += '  <p class="jr-dim jr-pad-top">当前启用：' + esc(enabledPlatformNames()) + '<br>跨平台链接：' + (settings.crossLinks ? '开' : '关（默认）') + ' · 图片生成：' + (settings.imageGen.enabled ? '开' : '关') + '</p>';
+  html += '</div>';
+
   html += '<div class="jr-form">';
   html += '  <label class="jr-field"><span>作品名（留空则用角色卡名）</span>' +
     '<input class="jr-input" data-set="mangaTitle" value="' + esc(settings.mangaTitle) + '" placeholder="' + esc(cardName() || '例如：转生成为反派的我') + '"></label>';
@@ -1531,11 +1710,113 @@ function viewSettings(st) {
   html += '    <li>入口是输入框上方的 <b>读者反响</b> 开关；更新请使用面板右上角的 <b>＋</b>。</li>';
   html += '  </ul>';
   html += '</div>';
-  html += '<div class="jr-about">少年JUMP·读者反响 v' + VERSION + ' · 数据按聊天保存</div>';
+  html += '<div class="jr-about">读者反响 v' + VERSION + ' · 数据按聊天保存</div>';
   return html;
 }
 
-// 标签页注册表：以后要加「老福特」「AO3」等社区页面，在这里加一项即可
+function enabledPlatformNames() {
+  const on = PLATFORMS.filter(p => p.locked || settings.platforms[p.id]).map(p => p.name);
+  return on.length ? on.join('、') : '萝卜王';
+}
+
+// ---------- 平台管理页（设置下的子页，不是标签页） ----------
+function viewPlatforms() {
+  const ig = settings.imageGen || {};
+  const key = loadImageKey();
+  let html = '';
+
+  html += '<div class="jr-subhead">';
+  html += '  <button class="jr-btn" data-act="platforms-back">← 返回设置</button>';
+  html += '  <span class="jr-subhead-title">平台管理</span>';
+  html += '</div>';
+
+  // 1) 平台启用
+  html += '<div class="jr-block">';
+  html += '  <div class="jr-block-title">平台</div>';
+  html += '  <p class="jr-dim">默认只启用「萝卜王」。其他平台按需在这里打开：打开后，下一话更新时会一并生成该平台的内容（已更新过的话可在之后版本单独补生成）。</p>';
+  PLATFORMS.forEach(p => {
+    const on = p.locked ? true : !!settings.platforms[p.id];
+    const badge = p.locked ? '<span class="jr-badge on">固定启用</span>'
+      : (p.status === 'ready' ? '<span class="jr-badge on">可用</span>' : '<span class="jr-badge soon">即将推出</span>');
+    html += '<div class="jr-pf-card" style="border-left-color:' + esc(p.color) + '">';
+    html += '  <div class="jr-pf-head">';
+    html += '    <span class="jr-pf-name" style="color:' + esc(p.color) + '">' + esc(p.name) + '</span>';
+    html += '    ' + badge;
+    html += '    <span class="jr-pf-spacer"></span>';
+    html += '    <label class="jr-pf-switch" title="' + (p.locked ? '萝卜王固定启用' : '启用 / 停用 ' + esc(p.name)) + '">';
+    html += '      <input type="checkbox" data-pf="' + esc(p.id) + '"' + (on ? ' checked' : '') + (p.locked ? ' disabled' : '') + '>';
+    html += '      <span>' + (on ? '已启用' : '未启用') + '</span>';
+    html += '    </label>';
+    html += '  </div>';
+    html += '  <div class="jr-pf-intro">' + esc(p.intro) + '</div>';
+    html += '  <div class="jr-pf-meta"><span>语言：' + esc(p.langNote) + '</span><span>' + esc(p.tokenHint) + '</span></div>';
+    html += '</div>';
+  });
+  html += '</div>';
+
+  // 2) 跨平台链接
+  html += '<div class="jr-block">';
+  html += '  <div class="jr-block-title">跨平台链接</div>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="crossLinks"' + (settings.crossLinks ? ' checked' : '') + '><span>显示跨平台跳转链接（<b>默认关闭</b>，在这里手动开启）</span></label>';
+  html += '  <p class="jr-dim jr-pad-top">开启后：论坛帖 / 推文里提到「某太太画了图」「有人写了同人文」时，会显示一个链接按钮；点击直接跳到对应平台面板并定位到那条内容。关闭时不显示链接（数据仍会保留）。</p>';
+  html += '</div>';
+
+  // 3) 翻译
+  html += '<div class="jr-block">';
+  html += '  <div class="jr-block-title">翻译</div>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="showTranslationDefault"' + (settings.showTranslationDefault ? ' checked' : '') + '><span>默认展开译文（关闭时：每条内容旁有小「译」按钮，点开才显示）</span></label>';
+  html += '  <p class="jr-dim jr-pad-top">译文在生成内容时<b>同步产出并保存</b>（AO3 英文、Pixiv 日文等非中文内容会附带中文译文）；点「译」按钮只是展开 / 收起，不会额外调用 AI。</p>';
+  html += '</div>';
+
+  // 4) 生成档位
+  html += '<div class="jr-block">';
+  html += '  <div class="jr-block-title">生成档位</div>';
+  html += '  <label class="jr-field"><span>每话生成量</span><select class="jr-select" data-set="generationLevel">';
+  Object.keys(GENERATION_LEVELS).forEach(k => {
+    html += '<option value="' + k + '"' + (settings.generationLevel === k ? ' selected' : '') + '>' + esc(GENERATION_LEVELS[k]) + '</option>';
+  });
+  html += '  </select></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="realismCheck"' + (settings.realismCheck ? ' checked' : '') + '><span>活人感质检（检查短帖比例、跑题帖、重复句式等，不达标会提示）</span></label>';
+  html += '</div>';
+
+  // 5) 图片生成 API
+  html += '<div class="jr-block">';
+  html += '  <div class="jr-block-title">图片生成 API（可选）</div>';
+  html += '  <p class="jr-dim">给同人图 / 插画类内容配一个生图接口：OpenAI 兼容格式（<code>POST {接口地址}/images/generations</code>）。不配置也能正常用，同人图只显示文字占位块；只有点击「查看图片」时才会调用一次，结果会缓存。</p>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="imageGen.enabled"' + (ig.enabled ? ' checked' : '') + '><span>启用图片生成</span></label>';
+
+  html += '  <div class="jr-form">';
+  html += '    <label class="jr-field"><span>接口地址（Base URL）</span><input class="jr-input" data-set="imageGen.baseUrl" value="' + esc(ig.baseUrl) + '" placeholder="https://api.openai.com/v1"></label>';
+  html += '    <label class="jr-field"><span>API 密钥（只存在本机浏览器，不写进聊天数据 / 设置 / 导出）</span><input class="jr-input" id="jr-img-key" type="password" autocomplete="off" value="' + esc(key) + '" placeholder="sk-..."></label>';
+  html += '    <label class="jr-field"><span>模型</span><input class="jr-input" data-set="imageGen.model" value="' + esc(ig.model) + '" placeholder="gpt-image-1"></label>';
+  html += '    <label class="jr-field"><span>尺寸</span><select class="jr-select" data-set="imageGen.size">';
+  ['1024x1024', '1024x1536', '1536x1024'].forEach(s => {
+    html += '<option value="' + s + '"' + (ig.size === s ? ' selected' : '') + '>' + s + '</option>';
+  });
+  html += '    </select></label>';
+  html += '    <label class="jr-field"><span>画风预设</span><select class="jr-select" data-set="imageGen.style">';
+  Object.keys(IMAGE_STYLES).forEach(k => {
+    html += '<option value="' + k + '"' + (ig.style === k ? ' selected' : '') + '>' + esc(IMAGE_STYLES[k].label) + '</option>';
+  });
+  html += '    </select></label>';
+  html += '    <label class="jr-field"><span>额外补充词（可选，英文标签，会填进模板的 {extra}）</span><input class="jr-input" data-set="imageGen.extraTags" value="' + esc(ig.extraTags) + '" placeholder="例：soft lighting, cherry blossoms"></label>';
+  html += '    <label class="jr-field"><span>提示词模板（{style} 画风词 · {prompt} 本条画面标签 · {extra} 补充词 · {suffix} 画风后缀）</span><textarea class="jr-textarea" data-set="imageGen.template">' + esc(ig.template) + '</textarea></label>';
+  html += '    <label class="jr-field"><span>负面提示词（排除写实 / 真人照片 / 3D，避免「真人感」）</span><textarea class="jr-textarea" data-set="imageGen.negative">' + esc(ig.negative) + '</textarea></label>';
+  html += '    <div class="jr-row"><button class="jr-btn" data-act="img-reset">恢复默认模板与负面词</button></div>';
+  html += '  </div>';
+  html += '  <p class="jr-dim jr-pad-top">效果示例：<code class="jr-code-wrap">' + esc(buildImagePrompt('1girl, solo, long black hair, school uniform, holding sword, rain, night, rooftop')) + '</code></p>';
+  html += '</div>';
+
+  html += '<div class="jr-about">读者反响 v' + VERSION + ' · 平台管理</div>';
+  return html;
+}
+
+// 非标签页的整页（子页面）
+const PAGES = {
+  platforms: viewPlatforms,
+};
+
+// 标签页注册表：以后要加「LOFTER」「AO3」等平台页，在这里加一项即可
 const TABS = [
   { id: 'chapter', label: '本话', render: viewChapter },
   { id: 'danmaku', label: '弹幕', render: viewDanmaku },
@@ -1579,6 +1860,17 @@ function onRootClick(e) {
     forceOpenPanel();
   } else if (act === 'collapse') {
     ui.open = false;
+    render();
+  } else if (act === 'open-platforms') {
+    ui.tab = 'platforms';
+    render();
+  } else if (act === 'platforms-back') {
+    ui.tab = 'settings';
+    render();
+  } else if (act === 'img-reset') {
+    settings.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
+    settings.imageGen.negative = DEFAULT_IMAGE_NEGATIVE;
+    saveSettings();
     render();
   } else if (act === 'refresh') {
     state = loadState() || state || freshState();
@@ -1628,14 +1920,37 @@ function onRootChange(e) {
     return;
   }
 
+  // 生图 API 密钥：单独存 localStorage，不进 settings
+  if (el.id === 'jr-img-key') {
+    saveImageKey((el.value || '').trim());
+    return;
+  }
+
+  // 平台启用开关（萝卜王固定启用，不可改）
+  const pf = el.getAttribute('data-pf');
+  if (pf) {
+    if (pf !== 'radish') {
+      settings.platforms[pf] = !!el.checked;
+      saveSettings();
+      render();
+    }
+    return;
+  }
+
   const key = el.getAttribute('data-set');
   if (!key) return;
 
-  if (el.type === 'checkbox') settings[key] = !!el.checked;
-  else if (el.type === 'number' || el.type === 'range') settings[key] = Number(el.value);
-  else settings[key] = el.value;
+  let val;
+  if (el.type === 'checkbox') val = !!el.checked;
+  else if (el.type === 'number' || el.type === 'range') val = Number(el.value);
+  else val = el.value;
 
-  if (key === 'hiatusChance') settings[key] = clamp(settings[key], 0, 40);
+  if (key.indexOf('.') >= 0) setByPath(settings, key, val);
+  else settings[key] = val;
+
+  if (key === 'hiatusChance') settings.hiatusChance = clamp(settings.hiatusChance, 0, 40);
+  if (key === 'imageGen.template' && !String(val).trim()) settings.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
+  if (key === 'imageGen.negative' && !String(val).trim()) settings.imageGen.negative = DEFAULT_IMAGE_NEGATIVE;
   saveSettings();
   render();
 }

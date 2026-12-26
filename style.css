@@ -385,3 +385,20 @@
   .jr-entry-toggle { padding: 4px 8px 4px 5px; }
   .jr-entry-badge { max-width: 38vw; }
 }
+
+/* ---------- v2.1.0 平台管理页 / 平台卡片 ---------- */
+#jump-reader-hub-v2 .jr-pf-entry { background: #fbf6ea; border: 1px solid #e6dcc4; border-radius: 8px; padding: 8px 10px; }
+#jump-reader-hub-v2 .jr-subhead { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
+#jump-reader-hub-v2 .jr-subhead-title { font-weight: 700; font-size: 14px; color: #2b2a26; }
+#jump-reader-hub-v2 .jr-pf-card { background: #fff; border: 1px solid #e2dac8; border-left: 4px solid #ff6a00; border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+#jump-reader-hub-v2 .jr-pf-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#jump-reader-hub-v2 .jr-pf-name { font-weight: 800; font-size: 14px; letter-spacing: .3px; }
+#jump-reader-hub-v2 .jr-pf-spacer { flex: 1 1 auto; }
+#jump-reader-hub-v2 .jr-pf-intro { font-size: 12px; color: #3d3a33; margin-top: 4px; }
+#jump-reader-hub-v2 .jr-pf-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10px; color: #8a8478; margin-top: 4px; }
+#jump-reader-hub-v2 .jr-badge { font-size: 10px; border-radius: 999px; padding: 0 6px; line-height: 16px; border: 1px solid; white-space: nowrap; }
+#jump-reader-hub-v2 .jr-badge.on { color: #0a7a4b; border-color: #9fd8bb; background: #eefaf3; }
+#jump-reader-hub-v2 .jr-badge.soon { color: #8a6d1f; border-color: #e3d09a; background: #fdf6df; }
+#jump-reader-hub-v2 .jr-pf-switch { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #3d3a33; cursor: pointer; white-space: nowrap; }
+#jump-reader-hub-v2 .jr-pf-switch input { margin: 0; }
+#jump-reader-hub-v2 .jr-code-wrap { display: block; white-space: pre-wrap; word-break: break-word; font-size: 10px; line-height: 1.45; background: #f6f1e4; border: 1px solid #e2dac8; border-radius: 6px; padding: 5px 6px; margin-top: 3px; color: #4a463c; }
