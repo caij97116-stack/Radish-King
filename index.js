@@ -1,10 +1,11 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.1.0
+ * 读者反响 · SillyTavern 扩展  v2.1.1
  *
  * 是什么：
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
  *   v2.0.0：把原酒馆助手脚本 v1.1.3 的完整功能移植为酒馆官方扩展（入口是输入框上方的开关）。
  *   v2.1.0：升级第一步——扩展设置面板（平台管理页、跨平台链接开关、翻译开关、生成档位、生图 API 设置）。
+ *   v2.1.1：新增参考数据库 lexicon.js（网络用语 / 梗 / 串子话术，供提示词与后续 AI 参考；本版尚未接入生成流程）。
  *     平台注册表见 PLATFORMS；默认只启用「萝卜王」，其他平台（LOFTER / AO3 / Pixiv / X）
  *     在「设置 → 平台管理」里按需开启。跨平台链接默认关闭，必须在平台管理页手动开启。
  *
@@ -17,7 +18,7 @@
  *   平台元数据加到 PLATFORMS；标签页加到 TABS；非标签页（如平台管理页）加到 PAGES。
  */
 
-const VERSION = '2.1.0';
+const VERSION = '2.1.1';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';
 const PANEL_ID = 'jump-reader-hub-v2';
