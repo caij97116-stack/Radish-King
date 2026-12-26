@@ -1,5 +1,5 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.6.0
+ * 读者反响 · SillyTavern 扩展  v2.7.0
  *
  * 是什么：
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
@@ -33,6 +33,12 @@
  *     可从输入框上方平台按钮、平台管理页或跨平台链接打开；窗口默认跟随萝卜王当前话，也可单独选旧话回顾。
  *     配图改为「有图显示图、没图纯文字」：去掉占位框和单独生图按钮；启用生图 API 后，更新一话时
  *     自动把本话所有配图一次性批量生成并缓存，打开窗口直接显示图片。
+ *   v2.7.0（第 11 批）：精细打磨——弹幕页只保留滚动弹幕舞台（去掉下方列表），弹幕数量更多、无限循环飘过；
+ *     手机端主面板与平台窗口默认位置 / 高度避开底部入口开关与顶部关闭按钮；
+ *     提示词强化同人文 / AO3 / Pixiv 小说必须写完整（多段、有场景对话收尾），各平台评论 / 回复 / 楼中楼更多更活；
+ *     平台管理页可给 LOFTER / X / AO3 / Pixiv 分别选内容语言（全中文 / 中日英混杂 / 其他语言混杂，默认全中文，
+ *     非中文一律带中文译文）；Pixiv 密码线索保证真的出现在作者主页简介或另一篇未锁作品的说明里（高亮显示、提示写清去哪找）；
+ *     生图数量可选「固定张数」或「随机范围」（二选一）。
  *
  * 怎么触发：
  *   1. 手动：点输入框上方的开关打开面板，再点面板右上角的 ＋ 更新一话。
@@ -45,7 +51,7 @@
 
 import { promptLexicon } from './lexicon.js';
 
-const VERSION = '2.6.0';
+const VERSION = '2.7.0';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';        // v2.0.0 的聊天数据键（只读兼容 / 迁移来源）
 const CHAT_KEY_V2 = 'radish_hub';          // v2.1.2 起的新键：萝卜王数据模型 v2
@@ -245,6 +251,8 @@ const DEFAULT_SETTINGS = {
   crossLinks: false,             // 跨平台链接：默认关闭，在平台管理页手动开启
   showTranslationDefault: false, // 译文默认收起，点每条内容的「译」按钮才展开
   realismCheck: true,
+  // v2.7.0：其他平台的内容语言（按平台单独设置；默认全中文）
+  platformLang: { lofter: 'zh', x: 'zh', ao3: 'zh', pixiv: 'zh' },
   imageGen: {
     enabled: false,
     apiType: 'openai',           // OpenAI 兼容：POST {baseUrl}/images/generations
@@ -255,8 +263,29 @@ const DEFAULT_SETTINGS = {
     extraTags: '',
     template: DEFAULT_IMAGE_TEMPLATE,
     negative: DEFAULT_IMAGE_NEGATIVE,
+    countMode: 'random',         // v2.7.0：每话生图数量 —— 'fixed' 固定张数 / 'random' 随机范围（二选一）
+    fixedCount: 3,
+    randomMin: 2,
+    randomMax: 5,
   },
 };
+
+// v2.7.0：其他平台的内容语言选项
+const PLATFORM_LANGS = {
+  zh: '全中文',
+  mix: '中日英混杂',
+  other: '其他语言混杂',
+};
+function normPlatformLang(v) {
+  return (v === 'mix' || v === 'other') ? v : 'zh';
+}
+function normImageGenCount(cfg) {
+  cfg.countMode = cfg.countMode === 'fixed' ? 'fixed' : 'random';
+  cfg.fixedCount = clamp(Math.round(num(cfg.fixedCount, 3)) || 3, 1, 20);
+  cfg.randomMin = clamp(Math.round(num(cfg.randomMin, 2)) || 2, 1, 20);
+  cfg.randomMax = clamp(Math.round(num(cfg.randomMax, 5)) || 5, cfg.randomMin, 20);
+  return cfg;
+}
 
 // ============================================================
 // 小工具
@@ -440,7 +469,7 @@ function mergeNestedDefaults(target, defaults) {
 }
 
 function loadSettings() {
-  const out = Object.assign({}, DEFAULT_SETTINGS, { platforms: Object.assign({}, DEFAULT_SETTINGS.platforms), imageGen: Object.assign({}, DEFAULT_SETTINGS.imageGen) });
+  const out = Object.assign({}, DEFAULT_SETTINGS, { platforms: Object.assign({}, DEFAULT_SETTINGS.platforms), imageGen: Object.assign({}, DEFAULT_SETTINGS.imageGen), platformLang: Object.assign({}, DEFAULT_SETTINGS.platformLang) });
   try {
     const ctx = getCtx();
     const store = ctx && ctx.extensionSettings;
@@ -468,9 +497,13 @@ function loadSettings() {
   out.hiatusChance = clamp(out.hiatusChance, 0, 40);
   out.maxContextChars = clamp(out.maxContextChars, 600, 6000);
   // 嵌套设置补默认值 + 校正
-  mergeNestedDefaults(out, { platforms: DEFAULT_SETTINGS.platforms, imageGen: DEFAULT_SETTINGS.imageGen });
+  mergeNestedDefaults(out, { platforms: DEFAULT_SETTINGS.platforms, imageGen: DEFAULT_SETTINGS.imageGen, platformLang: DEFAULT_SETTINGS.platformLang });
   // 萝卜王固定启用
   out.platforms.radish = true;
+  // v2.7.0：其他平台语言（默认全中文）+ 生图数量设置
+  out.platformLang = Object.assign({}, DEFAULT_SETTINGS.platformLang, out.platformLang);
+  Object.keys(DEFAULT_SETTINGS.platformLang).forEach(k => { out.platformLang[k] = normPlatformLang(out.platformLang[k]); });
+  normImageGenCount(out.imageGen);
   if (!GENERATION_LEVELS[out.generationLevel]) out.generationLevel = 'standard';
   if (!IMAGE_STYLES[out.imageGen.style]) out.imageGen.style = 'cel';
   if (!out.imageGen.template) out.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
@@ -483,7 +516,7 @@ function loadSettings() {
     const store = ctx && ctx.extensionSettings;
     const saved = store && store[MODULE_NAME];
     if (saved && typeof saved === 'object' &&
-      (saved.platforms === undefined || saved.imageGen === undefined || saved.generationLevel === undefined)) {
+      (saved.platforms === undefined || saved.imageGen === undefined || saved.generationLevel === undefined || saved.platformLang === undefined)) {
       store[MODULE_NAME] = Object.assign({}, out);
       if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
     }
@@ -789,12 +822,20 @@ function buildPrompt(o) {
   const hasX = !!(o.platforms && o.platforms.x);
   const hasAo3 = !!(o.platforms && o.platforms.ao3);
   const hasPixiv = !!(o.platforms && o.platforms.pixiv);
+  // v2.7.0：每个平台的内容语言（全中文 / 中日英混杂 / 其他语言混杂；非中文一律要带 zh 中文译文）
+  const langOf = pf => normPlatformLang(o.platformLang && o.platformLang[pf]);
+  const langRule = pf => {
+    const mode = langOf(pf);
+    if (mode === 'mix') return '· 语言（本平台）：中日英混杂——以中文为主，自然夹入日语 / 英语的整句、台词、梗或段落（外语约占 30%~40%）。任何非中文内容都必须在 zh 字段给出完整中文译文（中文原文 zh 留空），译文不能省。';
+    if (mode === 'other') return '· 语言（本平台）：其他语言混杂——中文之外随机混入韩语、法语、西班牙语、德语、泰语等外语的句子 / 段落（可以整段外语，外语约占 30%~40%）。任何非中文内容都必须在 zh 字段给出完整中文译文（中文原文 zh 留空），译文不能省。';
+    return '· 语言（本平台）：全中文——标题、正文、说明、标签、评论、简介全部用中文写；不要出现大段日语 / 英语原文（个别专有名词、缩写可以）。中文原文的 zh 留空。';
+  };
   const extraBlocks = [];
   if (hasLofter) {
     extraBlocks.push([
       '  "lofter": {',
       '    "posts": [',
-      '      { "type": "text", "title": "同人文 / 同人图标题", "body": "同人文片段（≤300字）或图说明", "author": "LOFTER ID", "tags": ["#CP名#", "#作品名#"], "likes": 128, "imagePrompt": "", "comments": [ { "author": "ID", "body": "评论", "likes": 3 } ] }',
+      '      { "type": "text", "title": "同人文 / 同人图标题", "body": "同人文完整正文（400~900字，至少4段，有场景/对话/结尾）或同人图说明", "author": "LOFTER ID", "tags": ["#CP名#", "#作品名#"], "likes": 128, "imagePrompt": "", "comments": [ { "author": "ID", "body": "评论", "likes": 3, "replyTo": "" } ] }',
       '    ]',
       '  }',
     ]);
@@ -803,7 +844,7 @@ function buildPrompt(o) {
     extraBlocks.push([
       '  "x": {',
       '    "tweets": [',
-      '      { "author": "显示名", "handle": "@handle", "body": "推文正文（≤140字）", "zh": "非中文内容的中文译文（中文原文留空）", "likes": 128, "retweets": 12, "replies": [ { "author": "@someone", "body": "回复", "zh": "", "likes": 2 } ], "refs": [ { "platform": "lofter", "title": "对应的 LOFTER 作品标题" } ], "imagePrompt": "" }',
+      '      { "author": "显示名", "handle": "@handle", "body": "推文正文（≤140字）", "zh": "非中文内容的中文译文（中文原文留空）", "likes": 128, "retweets": 12, "replies": [ { "author": "@someone", "body": "回复", "zh": "", "likes": 2, "replyTo": "" } ], "refs": [ { "platform": "lofter", "title": "对应的 LOFTER 作品标题" } ], "imagePrompt": "" }',
       '    ]',
       '  }',
     ]);
@@ -812,7 +853,7 @@ function buildPrompt(o) {
     extraBlocks.push([
       '  "ao3": {',
       '    "works": [',
-      '      { "title": "English Work Title", "author": "AuthorName", "category": "M/M | F/F | F/M | Gen", "rating": "General | Teen And Up | Mature | Explicit", "warnings": ["No Archive Warnings Apply"], "tags": ["Fluff", "Alternate Universe"], "summary": "English summary (≤200 chars)", "body": "English excerpt (≤200 words)", "zh": "中文译文（标题 / 摘要 / 片段，分行）", "kudos": 320, "bookmarks": 45, "hits": 5200, "comments": [ { "author": "Reader", "body": "comment", "zh": "" } ], "refs": [] }',
+      '      { "title": "作品标题", "author": "AuthorName", "category": "M/M | F/F | F/M | Gen", "rating": "General | Teen And Up | Mature | Explicit", "warnings": ["No Archive Warnings Apply"], "tags": ["Fluff", "Alternate Universe"], "summary": "摘要（≤200 chars）", "body": "正文（完整片段：200~400 words / 350~700字，至少4段）", "zh": "中文译文（标题 / 摘要 / 正文，分行；中文正文时留空）", "kudos": 320, "bookmarks": 45, "hits": 5200, "comments": [ { "author": "Reader", "body": "comment", "zh": "", "likes": 5, "replyTo": "" } ], "refs": [] }',
       '    ]',
       '  }',
     ]);
@@ -822,7 +863,7 @@ function buildPrompt(o) {
       '  "pixiv": {',
       '    "authors": [ { "name": "投稿者", "bio": "主页简介（可以藏密码，如：密码：rain2026）", "followers": 12000 } ],',
       '    "works": [',
-      '      { "title": "日本語タイトル", "author": "投稿者", "type": "illust | manga | novel", "tags": ["オリジナル", "漫画"], "caption": "日本語の説明文", "body": "漫画 / 小説の抜粋（日本語，≤200字）", "zh": "中文译文（标题 / 说明 / 片段，分行）", "bookmarks": 1200, "likes": 3400, "views": 18000, "imagePrompt": "1girl, ...（illust 时填）", "lock": null, "comments": [ { "author": "ID", "body": "コメント", "zh": "" } ], "refs": [] }',
+      '      { "title": "作品标题", "author": "投稿者", "type": "illust | manga | novel", "tags": ["オリジナル", "漫画"], "caption": "作品说明", "body": "漫画 / 小说的正文（350~700字，至少4段）", "zh": "中文译文（标题 / 说明 / 正文，分行；中文正文时留空）", "bookmarks": 1200, "likes": 3400, "views": 18000, "imagePrompt": "1girl, ...（illust 时填）", "lock": null, "comments": [ { "author": "ID", "body": "コメント", "zh": "", "likes": 4, "replyTo": "" } ], "refs": [] }',
       '    ]',
       '  }',
     ]);
@@ -895,7 +936,7 @@ function buildPrompt(o) {
   if (hiatusBlock) lines.push(hiatusBlock, '');
 
   const level = settings.compact ? 'compact' : (settings.generationLevel || 'standard');
-  const dmCount = level === 'compact' ? '8~10' : (level === 'rich' ? '16~20' : '12~16');
+  const dmCount = level === 'compact' ? '12~16' : (level === 'rich' ? '26~32' : '20~26');
   const postCount = level === 'compact' ? '6~8' : (level === 'rich' ? '10~14' : '8~10');
   const bodyLimit = level === 'compact' ? '≤100字' : '≤150字';
 
@@ -910,47 +951,56 @@ function buildPrompt(o) {
       '',
       '【LOFTER · 同人社区】',
       '· 语气：同人创作者聚集地，比论坛温和，常用「太太」「产粮」「磕到了」「劳斯」「蹲一个」「好会画」，标题带 CP 名 / 作品名标签。',
-      '· 生成 lofter.posts 3~5 条：至少 1 条同人图（type="art"，imagePrompt 写英文画面标签：人物、服装、动作、场景、光线；不要写真实画师 / 真实作品名）和 1~2 条同人文片段（type="text"）。',
-      '· 同人图正文写图说明；同人文正文≤300字，只能改编已公开剧情。每条带 2~4 个 tags（带 # 号）和 0~3 条 comments（「好会画」「蹲后续」「求原图」）。',
-      '· 信息边界同样适用：同人创作不能把未揭晓的设定、真实身份写进去。'
+      '· 生成 lofter.posts 4~6 条：至少 1 条同人图（type="art"，imagePrompt 写英文画面标签：人物、服装、动作、场景、光线；不要写真实画师 / 真实作品名）和 2~3 条同人文（type="text"）。',
+      '· 同人文必须写完整：body 是一篇能独立读的完整同人短篇，400~900 字、至少 4 个自然段，要有场景、动作、对话、心理描写和完整收尾（可以写「— 完 —」或「TBC」）；禁止一句话梗概、禁止「片段：……」「（略）」「此处省略」这种偷懒写法。只改编已公开剧情。',
+      '· 同人图正文写 2~3 句图说明。每条带 2~5 个 tags（带 # 号）和 5~9 条评论：评论区要有楼中楼（用 replyTo 指向被回复的人）、来回接话、玩梗、催更、夸画 / 夸文、跑题闲聊、不同意见，不能清一色「好会画」「蹲后续」。',
+      '· 信息边界同样适用：同人创作不能把未揭晓的设定、真实身份写进去。',
+      langRule('lofter')
     );
   }
   if (hasX) {
     lines.push(
       '',
       '【X · 实时时间线】',
-      '· 生成 x.tweets 6~10 条短推文（每条 body ≤140字）：粉丝发疯、画师发图预告、路人围观、营销号搬运、海外粉（日语 / 英语必须同时给 zh 中文译文；中文原文 zh 留空）。',
-      '· 每条有 author（显示名）和 handle（@英文ID），likes / retweets / replies（0~2 条回复，回复也可带 zh）。',
+      '· 生成 x.tweets 8~12 条短推文（每条 body ≤140字）：粉丝发疯、画师发图预告、路人围观、营销号搬运、海外粉、玩梗串、投票、截图吐槽。',
+      '· 每条有 author（显示名）和 handle（@英文ID），likes / retweets / replies（2~5 条回复：回复之间可以互相接话、反驳、玩梗，用 replyTo 指向被回复的人；回复也可带 zh）。',
       '· 允许带 refs：引用本话 LOFTER 的某条作品标题（platform:"lofter"）或萝卜王论坛帖子标题（platform:"radish"）；没有就留空数组。',
       '· 画师发图或同人图推文可填 imagePrompt（英文画面标签），其余留空。',
-      '· X 语气更短更碎片：一句话、玩梗、转发体、英文缩写（LMAO、fr、ngl），不要长评。'
+      '· X 语气更短更碎片：一句话、玩梗、转发体、缩写，不要长评。',
+      langRule('x')
     );
   }
   if (hasAo3) {
     lines.push(
       '',
-      '【AO3 · 英文同人档案馆】',
-      '· 生成 ao3.works 2~4 篇：标题、作者名、summary、正文片段、tags 全部用英文；rating 从 General / Teen And Up / Mature / Explicit 里选，warnings 用 AO3 常见警告（No Archive Warnings Apply / Creator Chose Not To Use Archive Warnings / Graphic Depictions Of Violence / Major Character Death），category 用 M/M / F/F / F/M / Gen。',
+      '【AO3 · 同人档案馆】',
+      '· 生成 ao3.works 3~5 篇：标题、作者名、summary、正文、tags、comments 按下面的语言设置来写；rating 从 General / Teen And Up / Mature / Explicit 里选，warnings 用 AO3 常见警告（No Archive Warnings Apply / Creator Chose Not To Use Archive Warnings / Graphic Depictions Of Violence / Major Character Death），category 用 M/M / F/F / F/M / Gen。',
       '· 至少 1 篇是 Fluff / Hurt/Comfort / Fix-It 之类的同人，1 篇可以是 Alternate Universe 或 Canon Divergence；只基于已公开剧情，不能写未揭晓的设定。',
-      '· 每篇必须给 zh：把标题、summary、正文片段翻译成中文（用换行分隔，格式「标题：…\n摘要：…\n片段：…」）。comments 1~3 条，英文评论 zh 也给中文译文（中文评论 zh 留空）。',
+      '· 正文 body 必须写完整：200~400 词 / 350~700 字、至少 4 个自然段，有场景、对话、动作、情绪转折和完整收尾；禁止一句话片段。',
+      '· 当正文不是中文时必须给 zh：把标题、summary、正文翻译成中文（用换行分隔，格式「标题：…\n摘要：…\n正文：…」）；中文正文 zh 留空。',
+      '· comments 5~9 条，像真实的 AO3 评论区：长评、只留「extra kudos」的短评、问设定、催更、讨论 CP、挑错别字、作者回复读者（用 replyTo）；非中文评论在 zh 里给中文译文（中文评论 zh 留空）。',
       '· 数据：kudos（几十到几千）、bookmarks、hits（比 kudos 高一个数量级）。',
       '· rating 为 Mature 或 Explicit 的作品会触发「Adult Content 确认」页（读者点 Continue 才能看），只给真正需要的那一篇用，不要每篇都 Mature / Explicit。',
-      '· 可带 refs 引用本话 LOFTER / X / Pixiv 的内容标题，没有就留空数组。'
+      '· 可带 refs 引用本话 LOFTER / X / Pixiv 的内容标题，没有就留空数组。',
+      langRule('ao3')
     );
   }
   if (hasPixiv) {
     lines.push(
       '',
       '【Pixiv · 插画 / 漫画 / 小说投稿站】',
-      '· 生成 pixiv.works 2~4 篇：title、caption、tags、comments 用日语，type 从 illust / manga / novel 里选；至少 1 篇 illust（填 imagePrompt：英文画面标签：人物、服装、动作、场景、光线，不要写真实画师 / 真实作品名）。',
-      '· 每篇必须给 zh：把标题、说明、片段翻译成中文（用换行分隔，格式「标题：…\n说明：…\n片段：…」）。日语评论 zh 也给中文译文（中文评论 zh 留空）。',
+      '· 生成 pixiv.works 3~5 篇：title、caption、tags、comments 按下面的语言设置来写，type 从 illust / manga / novel 里选；至少 1 篇 illust（填 imagePrompt：英文画面标签：人物、服装、动作、场景、光线，不要写真实画师 / 真实作品名），至少 1 篇 manga 或 novel。',
+      '· 小说 / 漫画正文 body 必须写完整：350~700 字、至少 4 个自然段，有场景、对话、动作、转折和收尾；禁止一句话片段。',
+      '· 当正文不是中文时必须给 zh：把标题、说明、正文翻译成中文（用换行分隔，格式「标题：…\n说明：…\n正文：…」）；中文正文 zh 留空。',
+      '· comments 5~9 条：评论区要有楼中楼（用 replyTo）、玩梗、夸图、问画法 / 问剧情、催更、跑题闲聊；非中文评论在 zh 里给中文译文（中文评论 zh 留空）。',
       '· 数据：bookmarks、likes、views（views 最高，bookmarks 最低）。',
       '· 只基于已公开剧情，不能写未揭晓的设定；可带 refs 引用本话 LOFTER / X / AO3 的内容标题，没有就留空数组。',
-      '· 解锁玩法（Pixiv 特色）：2~4 篇里安排 1~2 篇带 lock，其余 lock 填 null，不要每篇都锁。三种锁：',
+      '· 解锁玩法（Pixiv 特色）：3~5 篇里安排 1~2 篇带 lock，其余 lock 填 null，不要每篇都锁。三种锁：',
       '   - { "type": "age" }：R-18 / R-18G 作品，读者要确认「Yes, I\'m 18+」才能看（tags 里也可以带 "R-18"）。',
-      '   - { "type": "password", "hint": "提示（如：密码在作者主页简介里 / 密码在另一篇的说明里）", "answer": "短密码（如 rain2026）", "where": "profile" 或 "caption" }：answer 必须真的出现在该作者的 authors[].bio 里（where="profile"）或另一篇作品的 caption 里（where="caption"）。',
-      '   - { "type": "question", "question": "问题（日语或中文）", "answer": "简短答案" }：合言葉，答案要能从已公开正文里找到（如主角名字、招式名）。',
-      '· pixiv.authors 给出本话投稿者的主页信息：name 与 works 里的 author 完全一致，bio 是主页简介（可以写一点画师自介、接稿信息，密码线索就藏在里面），followers 是粉丝数。'
+      '   - { "type": "password", "hint": "提示（写清去哪找，如：密码在作者主页简介里，点作者名查看 / 密码在另一篇作品的说明里）", "answer": "短密码（如 rain2026）", "where": "profile" 或 "caption" }：answer 必须真的出现在该作者的 authors[].bio 里（where="profile"）或另一篇未上锁作品的 caption 里（where="caption"，这时必须保证还有一篇不带 lock 的作品，把密码自然写进它的说明）。',
+      '   - { "type": "question", "question": "问题", "answer": "简短答案" }：合言葉，答案要能从已公开正文里找到（如主角名字、招式名）。',
+      '· pixiv.authors 给出本话投稿者的主页信息：name 与 works 里的 author 完全一致，bio 是主页简介（可以写一点画师自介、接稿信息；密码线索要自然地藏进简介正文里，不要只孤零零写个密码），followers 是粉丝数。',
+      langRule('pixiv')
     );
   }
   lines.push(
@@ -958,7 +1008,7 @@ function buildPrompt(o) {
     '【生成要求】',
     '1. 先提炼：标题（4~12字）、一句话梗概（≤40字）、3个高光场面、结尾悬念（≤30字）、责编寄语（≤20字，平台责编口吻，如「本周王冠值暴涨，责编建议趁热加更！」）。',
     '2. ' + wt.danmaku + ' ' + dmCount + ' 条：' + wt.reader + '边看边发的即时反应，每条≤18字，标注位置。要有前排打卡、玩梗、名场面预警、催更、吐槽、嗑 CP、复读、泪目、突然沉默。',
-    '3. 论坛帖 ' + postCount + ' 条，正文' + bodyLimit + '，回复 0~2 条、每条≤40字。尽量覆盖这些身份（每种至少 1 条，但数量可以很不均匀）：',
+    '3. 论坛帖 ' + postCount + ' 条，正文' + bodyLimit + '，回复 1~4 条（热帖 5~8 条）、每条≤40字，可用 replyTo 做楼中楼。尽量覆盖这些身份（每种至少 1 条，但数量可以很不均匀）：',
     '   - 考据党：翻旧' + unit + '找伏笔、列证据（只能考据正文里出现过的东西）',
     '   - 战力党 / 设定党：排战力榜、比较角色强弱、tier list 分档',
     '   - 串子 / 钓鱼：反串、「理性讨论」开头实则拱火、故意说反话；但通常会被别人识破',
@@ -984,6 +1034,7 @@ function buildPrompt(o) {
     '· 立场梯度：真心吹的、阴阳怪气的、真骂的、无所谓的、只看 CP 的、只看脸的都要有；比例按作品热度（' + heat.label + '）调整。',
     '· 点赞幂律：大多数帖子 <100 赞，热帖 500~5000 赞，不要均匀分布。',
     '· 串子 / 钓鱼帖不超过 10%，而且通常会被其他网友识破（「一眼串」「串子差不多得了」）。',
+    '· 评论区要热闹：每条内容（LOFTER / X / AO3 / Pixiv）都要写够评论 / 回复（见各平台要求），有来有回——楼中楼用 replyTo 指向被回复的人，有玩梗、跑题、抬杠、催更、作者本尊回复；不要清一色礼貌夸奖。',
   );
   if (o.lexicon) {
     lines.push('', '【可参考的网络用语（随机挑的，少量取用 ≤3 个，不要堆梗；没列出的梗也可以自己发挥）】', o.lexicon);
@@ -1164,7 +1215,7 @@ function normalizePost(p, i, boards) {
     body: body.length > 520 ? body.slice(0, 520) + '…' : body,
     likes: Math.max(0, Math.round(num(p.likes || p.like || p.upvotes, randInt(2, 260)))),
     tag: str(p.tag || p.flair, ''),
-    replies: arr(p.replies).map(normalizeReply).filter(Boolean).slice(0, 4),
+    replies: arr(p.replies).map(normalizeReply).filter(Boolean).slice(0, 8),
   };
   if (p.badge) out.badge = str(p.badge, '');
   if (p.location || p.ip) out.location = str(p.location || p.ip, '');
@@ -1190,16 +1241,16 @@ function normalizeLofterPost(p, i, no) {
     id: 'lofter_c' + no + '_' + (i + 1),
     type: type,
     title: title || body.slice(0, 20),
-    body: body.length > 800 ? body.slice(0, 800) + '…' : body,
+    body: body.length > 1800 ? body.slice(0, 1800) + '…' : body,
     author: str(p.author || p.name || p.user, '匿名太太' + (i + 1)),
-    tags: arr(p.tags).map(t => '#' + str(t, '').replace(/^#+|#+$/g, '') + '#').filter(t => t.length > 2).slice(0, 5),
+    tags: arr(p.tags).map(t => '#' + str(t, '').replace(/^#+|#+$/g, '') + '#').filter(t => t.length > 2).slice(0, 6),
     likes: Math.max(0, Math.round(num(p.likes || p.like || p.hearts, randInt(20, 600)))),
     comments: arr(p.comments || p.replies).map((c, j) => {
       if (!c || typeof c !== 'object') return null;
       const cb = str(c.body || c.text, '');
       if (!cb) return null;
-      return { author: str(c.author || c.name, '路人' + (j + 1)), body: cb.slice(0, 120), likes: Math.max(0, Math.round(num(c.likes, 0))), zh: str(c.zh, '') };
-    }).filter(Boolean).slice(0, 4),
+      return { author: str(c.author || c.name, '路人' + (j + 1)), body: cb.slice(0, 240), likes: Math.max(0, Math.round(num(c.likes, 0))), zh: str(c.zh, ''), replyTo: str(c.replyTo || c.reply_to, '') };
+    }).filter(Boolean).slice(0, 10),
     imagePrompt: imagePrompt,
   };
   if (p.zh) out.zh = str(p.zh, '');
@@ -1210,7 +1261,7 @@ function normalizeLofterPost(p, i, no) {
 function normalizeLofter(raw, no) {
   const src = (raw && typeof raw === 'object') ? raw : {};
   const list = Array.isArray(src) ? src : src.posts;
-  return { posts: arr(list).map((p, i) => normalizeLofterPost(p, i, no)).filter(Boolean).slice(0, 6) };
+  return { posts: arr(list).map((p, i) => normalizeLofterPost(p, i, no)).filter(Boolean).slice(0, 8) };
 }
 
 function normalizeTweetReply(r, j) {
@@ -1219,7 +1270,7 @@ function normalizeTweetReply(r, j) {
   if (!body) return null;
   let handle = str(r.author || r.handle || r.name, '路人' + (j + 1));
   if (handle.charAt(0) !== '@') handle = '@' + handle.replace(/^@+/, '');
-  return { author: handle, body: body.slice(0, 140), zh: str(r.zh, ''), likes: Math.max(0, Math.round(num(r.likes, 0))) };
+  return { author: handle, body: body.slice(0, 200), zh: str(r.zh, ''), likes: Math.max(0, Math.round(num(r.likes, 0))), replyTo: str(r.replyTo || r.reply_to, '') };
 }
 
 function normalizeTweet(t, i, no) {
@@ -1238,7 +1289,7 @@ function normalizeTweet(t, i, no) {
     zh: str(t.zh, ''),
     likes: Math.max(0, Math.round(num(t.likes || t.like, randInt(5, 2000)))),
     retweets: Math.max(0, Math.round(num(t.retweets || t.retweet || t.rts, randInt(0, 300)))),
-    replies: arr(t.replies).map(normalizeTweetReply).filter(Boolean).slice(0, 4),
+    replies: arr(t.replies).map(normalizeTweetReply).filter(Boolean).slice(0, 8),
     refs: arr(t.refs).map(r => {
       if (typeof r === 'string') return { platform: '', title: r };
       if (!r || typeof r !== 'object') return null;
@@ -1255,7 +1306,7 @@ function normalizeTweet(t, i, no) {
 function normalizeX(raw, no) {
   const src = (raw && typeof raw === 'object') ? raw : {};
   const list = Array.isArray(src) ? src : src.tweets;
-  return { tweets: arr(list).map((t, i) => normalizeTweet(t, i, no)).filter(Boolean).slice(0, 12) };
+  return { tweets: arr(list).map((t, i) => normalizeTweet(t, i, no)).filter(Boolean).slice(0, 16) };
 }
 
 function normalizeRefList(raw) {
@@ -1273,7 +1324,7 @@ function normalizeZhComments(raw, max) {
     if (!c || typeof c !== 'object') return null;
     const body = str(c.body || c.text, '');
     if (!body) return null;
-    return { author: str(c.author || c.name || c.user, 'guest' + (j + 1)), body: body.slice(0, 200), zh: str(c.zh, ''), likes: Math.max(0, Math.round(num(c.likes, 0))) };
+    return { author: str(c.author || c.name || c.user, 'guest' + (j + 1)), body: body.slice(0, 260), zh: str(c.zh, ''), likes: Math.max(0, Math.round(num(c.likes, 0))), replyTo: str(c.replyTo || c.reply_to, '') };
   }).filter(Boolean).slice(0, max || 4);
 }
 
@@ -1323,12 +1374,12 @@ function normalizeAo3Work(w, i, no) {
     warnings: arr(w.warnings).map(x => str(x, '')).filter(Boolean).slice(0, 4),
     tags: arr(w.tags).map(x => str(x, '').replace(/^#+|#+$/g, '')).filter(Boolean).slice(0, 8),
     summary: summary.slice(0, 400),
-    body: body.length > 1200 ? body.slice(0, 1200) + '…' : body,
+    body: body.length > 2400 ? body.slice(0, 2400) + '…' : body,
     zh: str(w.zh, ''),
     kudos: Math.max(0, Math.round(num(w.kudos || w.likes, randInt(20, 1500)))),
     bookmarks: Math.max(0, Math.round(num(w.bookmarks, randInt(5, 400)))),
     hits: Math.max(0, Math.round(num(w.hits || w.views, randInt(500, 20000)))),
-    comments: normalizeZhComments(w.comments, 3),
+    comments: normalizeZhComments(w.comments, 9),
     refs: normalizeRefList(w.refs),
   };
   // AO3 成人内容确认：Mature / Explicit 自动加一道 Continue 门
@@ -1342,7 +1393,7 @@ function normalizeAo3Work(w, i, no) {
 function normalizeAo3(raw, no) {
   const src = (raw && typeof raw === 'object') ? raw : {};
   const list = Array.isArray(src) ? src : src.works;
-  return { works: arr(list).map((w, i) => normalizeAo3Work(w, i, no)).filter(Boolean).slice(0, 5) };
+  return { works: arr(list).map((w, i) => normalizeAo3Work(w, i, no)).filter(Boolean).slice(0, 6) };
 }
 
 function normalizePixivWork(w, i, no) {
@@ -1365,14 +1416,14 @@ function normalizePixivWork(w, i, no) {
     author: str(w.author, '名無し'),
     type: type,
     tags: tags,
-    caption: caption.slice(0, 400),
-    body: body.length > 1200 ? body.slice(0, 1200) + '…' : body,
+    caption: caption.slice(0, 600),
+    body: body.length > 2400 ? body.slice(0, 2400) + '…' : body,
     zh: str(w.zh, ''),
     bookmarks: Math.max(0, Math.round(num(w.bookmarks, randInt(10, 2000)))),
     likes: Math.max(0, Math.round(num(w.likes, randInt(20, 5000)))),
     views: Math.max(0, Math.round(num(w.views, randInt(500, 30000)))),
     imagePrompt: imagePrompt,
-    comments: normalizeZhComments(w.comments, 4),
+    comments: normalizeZhComments(w.comments, 9),
     refs: normalizeRefList(w.refs),
   };
   if (lock) { out.lock = lock; out.unlocked = false; }
@@ -1382,7 +1433,7 @@ function normalizePixivWork(w, i, no) {
 function normalizePixiv(raw, no) {
   const src = (raw && typeof raw === 'object') ? raw : {};
   const list = Array.isArray(src) ? src : src.works;
-  const works = arr(list).map((w, i) => normalizePixivWork(w, i, no)).filter(Boolean).slice(0, 5);
+  const works = arr(list).map((w, i) => normalizePixivWork(w, i, no)).filter(Boolean).slice(0, 6);
   // 作者主页（bio 里可以藏密码线索）
   const authors = [];
   const byName = {};
@@ -1401,25 +1452,33 @@ function normalizePixiv(raw, no) {
       byName[w.author] = prof;
     }
   });
-  // 保证密码线索真的能找到：where=profile → 写进作者主页简介；where=caption → 写进另一篇的说明
+  // 保证密码线索真的能找到、真的能看见：
+  //   where=profile → 写进作者主页简介（openAuthorModal 会高亮线索行）
+  //   where=caption → 写进另一篇「没上锁」作品的说明（上锁作品的说明是看不到的；没有未上锁作品就改放主页简介）
   works.forEach(w => {
     const lk = w.lock;
     if (!lk || lk.type !== 'password') return;
     const clue = '密码：' + lk.answer;
     if (lk.where === 'caption') {
-      const other = works.filter(x => x !== w && !x.lock)[0] || works.filter(x => x !== w)[0];
+      const other = works.filter(x => x !== w && !x.lock)[0];
       if (other) {
-        if (other.caption.indexOf(lk.answer) < 0) other.caption = (other.caption ? other.caption + ' ' : '') + clue;
+        if (other.caption.indexOf(lk.answer) < 0) other.caption = (other.caption ? other.caption + '\n' : '') + clue;
+        if (lk.hint.indexOf('另一篇') < 0 && lk.hint.indexOf('说明') < 0) lk.hint = '密码藏在另一篇作品的说明（caption）里：找找《' + other.title + '》';
+        else if (lk.hint.indexOf(other.title) < 0) lk.hint = lk.hint + '（找找《' + other.title + '》的说明）';
       } else {
         lk.where = 'profile';
       }
     }
     if (lk.where !== 'caption') {
       const a = byName[w.author];
-      if (a && a.bio.indexOf(lk.answer) < 0) a.bio = (a.bio ? a.bio + ' ' : '') + clue;
+      if (a && a.bio.indexOf(lk.answer) < 0) a.bio = (a.bio ? a.bio + '\n' : '') + clue;
+      if (lk.hint.indexOf('主页') < 0 && lk.hint.indexOf('简介') < 0) lk.hint = '密码在作者主页简介里（点作者名「' + w.author + '」查看主页）';
     }
   });
-  return { authors: authors.slice(0, 10), works: works };
+  // 所有带锁作品的作者主页都必须保留（避免被 slice 截掉后线索丢失）
+  const keep = authors.filter(a => works.some(w => w.author === a.name && w.lock));
+  const rest = authors.filter(a => keep.indexOf(a) < 0);
+  return { authors: keep.concat(rest).slice(0, 20), works: works };
 }
 
 function normalizeChapter(data, no, opt) {
@@ -1440,7 +1499,7 @@ function normalizeChapter(data, no, opt) {
 
   const posts = arr(src.posts).map((p, i) => normalizePost(p, i, wt.boards)).filter(Boolean).slice(0, 16)
     .map((p, i) => { p.id = 'radish_c' + no + '_' + (i + 1); return p; });
-  const danmaku = arr(src.danmaku).map(normalizeDanmaku).filter(Boolean).slice(0, 26);
+  const danmaku = arr(src.danmaku).map(normalizeDanmaku).filter(Boolean).slice(0, 40);
   const plats = opt.platforms || {};
   const platforms = { radish: { posts: posts } };
   if (plats.lofter) platforms.lofter = normalizeLofter(src.lofter, no);
@@ -1724,6 +1783,7 @@ async function runUpdate(opt) {
       lexicon: lexicon,
       examples: FEW_SHOT_EXAMPLES.join('\n'),
       platforms: plats,
+      platformLang: Object.assign({}, settings.platformLang),
     });
 
     notify('info', '《' + title + '》第' + no + lx.unit + '开始印刷…');
@@ -1977,14 +2037,28 @@ function renderEntryBar() {
 // ============================================================
 // 面板：挂载与布局
 // ============================================================
-function defaultBottom() {
-  // 面板默认贴在输入区上方（输入区现在多了入口栏，所以按实际位置算）
+// v2.7.0：入口开关（#jr-entry-bar）在屏幕上的顶边 y 坐标；面板 / 平台窗口的底边都要停在它上面
+function entryBarTop() {
   try {
+    const bar = document.getElementById(ENTRY_BAR_ID);
+    if (bar) {
+      const r = bar.getBoundingClientRect();
+      if (r.height > 0 && r.top > 0) return Math.round(r.top);
+    }
     const form = document.getElementById('form_sheld') || document.getElementById('send_form');
     if (form) {
       const r = form.getBoundingClientRect();
-      if (r.height > 0 && r.top > 0) return Math.max(8, Math.round(window.innerHeight - r.top + 8));
+      if (r.height > 0 && r.top > 0) return Math.round(r.top);
     }
+  } catch (e) { /* ignore */ }
+  const v = vp();
+  return Math.max(120, Math.round(v.h - 110));
+}
+function defaultBottom() {
+  // 面板默认贴在入口栏上方（按入口栏的实际位置算，输入框变高 / 多行也不会挡住开关）
+  try {
+    const top = entryBarTop();
+    return Math.max(8, Math.round(vp().h - top + 8));
   } catch (e) { /* ignore */ }
   return window.innerWidth <= 768 ? 112 : 128;
 }
@@ -2089,18 +2163,22 @@ function lockPanelToViewport() {
   P('border-radius', '10px');
   P('overflow', 'hidden');
   P('resize', 'both');
-  if (!s.width) P('width', mobile ? 'min(480px, calc(100vw - 24px))' : '400px');
-  if (!s.height) P('height', mobile ? 'min(560px, calc(100dvh - 200px))' : '640px');
   if (!s.left && !s.right) { P('right', '12px'); P('left', 'auto'); }
   if (!s.top && !s.bottom) {
     P('bottom', defaultBottom() + 'px');
     P('top', 'auto');
   }
-  // 最大高度按当前底部/顶部位置计算，保证不顶出屏幕
-  let offset = 12;
-  if (s.top && s.top !== 'auto') offset = Math.max(0, parseFloat(s.top) || 0) + 12;
-  else if (s.bottom && s.bottom !== 'auto') offset = Math.max(0, parseFloat(s.bottom) || 0) + 12;
-  P('max-height', Math.max(240, Math.round(v.h - offset)) + 'px');
+  // v2.7.0：最大高度按当前底部/顶部位置计算——下不压住入口开关，上不顶出屏幕（至少留 12px）
+  const hasTop = !!(s.top && s.top !== 'auto');
+  const hasBottom = !!(s.bottom && s.bottom !== 'auto');
+  const topPx = hasTop ? Math.max(0, parseFloat(s.top) || 0) : 0;
+  const bottomPx = hasBottom ? Math.max(0, parseFloat(s.bottom) || 0) : 0;
+  const maxH = hasTop
+    ? Math.max(240, Math.round(v.h - Math.max(12, topPx + 12) - 8))
+    : Math.max(240, Math.round(v.h - Math.max(12, bottomPx + 12)));
+  if (!s.width) P('width', mobile ? 'min(480px, calc(100vw - 24px))' : '400px');
+  if (!s.height) P('height', mobile ? Math.min(560, Math.max(240, maxH)) + 'px' : '640px');
+  P('max-height', maxH + 'px');
 
   try {
     const q = root.getBoundingClientRect();
@@ -2426,34 +2504,39 @@ function viewDanmaku(st) {
   html += '<div class="jr-dm-stage" id="jr-dm-stage"></div>';
   html += '<div class="jr-dm-toolbar">';
   html += '  <button class="jr-btn jr-mini" data-act="play-dm">▶ 重播弹幕</button>';
-  html += '  <span class="jr-dim">第' + c.no + lxOf(st).unit + ' · 共 ' + list.length + ' 条</span>';
+  html += '  <span class="jr-dim">第' + c.no + lxOf(st).unit + ' · 共 ' + list.length + ' 条 · 循环飘过中</span>';
   html += '</div>';
   if (!list.length) {
     html += '<div class="jr-dim jr-pad">还没有内容，试试重roll本' + esc(lxOf(st).unit) + '。</div>';
-  } else {
-    html += '<div class="jr-dm-list">';
-    list.forEach(d => {
-      html += '<div class="jr-dm-row"><span class="jr-dm-at">' + esc(d.at) + '</span>' +
-        '<span class="jr-dm-text tone-' + d.tone + '">' + esc(d.text) + '</span></div>';
-    });
-    html += '</div>';
   }
   return html;
 }
 
+// v2.7.0：弹幕只留滚动舞台——数量更多（弹幕循环复制到 3 倍、打乱顺序），每条无限循环，一直有弹幕飘过
 function playDanmaku(list) {
   if (!root) return;
   const stage = root.querySelector('#jr-dm-stage');
   if (!stage) return;
   stage.innerHTML = '';
-  const items = (list || []).slice(0, 20);
+  const base = arr(list).filter(d => d && d.text);
+  if (!base.length) return;
+  const lanes = 8;
+  const laneH = 22;
+  const total = Math.max(base.length, Math.min(56, base.length * 3));
+  const items = [];
+  for (let i = 0; i < total; i++) items.push(base[i % base.length]);
+  for (let i = items.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = items[i]; items[i] = items[j]; items[j] = t;
+  }
+  const gap = Math.max(0.28, Math.min(0.9, 12 / items.length));
   items.forEach((d, i) => {
     const el = document.createElement('span');
-    el.className = 'jr-dm-item tone-' + d.tone;
+    el.className = 'jr-dm-item tone-' + (d.tone || 'normal');
     el.textContent = d.text;
-    el.style.top = (6 + (i % 6) * 20) + 'px';
-    el.style.animationDuration = (7 + Math.random() * 5).toFixed(2) + 's';
-    el.style.animationDelay = (i * 0.45).toFixed(2) + 's';
+    el.style.top = (6 + (i % lanes) * laneH) + 'px';
+    el.style.animationDuration = (8 + Math.random() * 6).toFixed(2) + 's';
+    el.style.animationDelay = (i * gap).toFixed(2) + 's';
     stage.appendChild(el);
   });
 }
@@ -2684,7 +2767,27 @@ function focusPfWin(pf) {
 function pfDefaultPos(pf) {
   const idx = Math.max(0, PF_WIN_ORDER.indexOf(pf));
   const v = vp();
+  const mobile = v.w <= 768;
   const w = Math.min(380, Math.max(260, v.w - 24));
+  if (mobile) {
+    // v2.7.0 手机端：
+    //   · 底边停在入口开关（#jr-entry-bar）上方，不挡开关；
+    //   · 顶边让出萝卜王主面板的标题栏（含右上角 ×），主面板收起时从 12px 开始；
+    //   · 高度自适应，左右不超出屏幕。
+    const limit = entryBarTop() - 8;
+    let top = 12;
+    try {
+      const r = root ? root.getBoundingClientRect() : null;
+      if (r && r.width > 0 && r.height > 0 && r.top >= 0) {
+        top = Math.round(r.top + 46);
+      }
+    } catch (e) { /* ignore */ }
+    top = Math.max(12, Math.min(top, Math.max(12, v.h - 240)));
+    const h = Math.min(620, Math.max(200, limit - top));
+    let left = Math.round((v.w - w) / 2) + Math.min(idx, 2) * 8;
+    left = Math.max(8, Math.min(v.w - w - 8, left));
+    return { left: left, top: top, width: w, height: h };
+  }
   const h = Math.min(600, Math.max(240, v.h - 80));
   let left = Math.max(8, Math.round((v.w - w) / 2) + idx * 14);
   let top = 16 + idx * 18;
@@ -2823,7 +2926,9 @@ function bindPfDrag(el) {
     const v = vp();
     const w = el.offsetWidth || 360, h = el.offsetHeight || 500;
     const left = Math.min(v.w - 60, Math.max(60 - w, x - drag.dx));
-    const top = Math.min(v.h - 30, Math.max(0, y - drag.dy));
+    // 手机端：窗口标题栏不拖进入口开关下方的区域
+    const maxTop = v.w <= 768 ? Math.max(12, entryBarTop() - 40) : v.h - 30;
+    const top = Math.min(maxTop, Math.max(0, y - drag.dy));
     el.style.left = left + 'px';
     el.style.top = top + 'px';
   }
@@ -2974,10 +3079,35 @@ function chapterImageItems(c) {
   add('pixiv', c.platforms && c.platforms.pixiv && c.platforms.pixiv.works);
   return out;
 }
+// v2.7.0：按设置决定本话生成几张图——固定张数 或 随机范围（二选一，见 设置 → 平台管理 → 图片生成）
+function imageCountLabel(cfg) {
+  cfg = normImageGenCount(Object.assign({}, cfg || {}));
+  return cfg.countMode === 'fixed' ? '固定 ' + cfg.fixedCount + ' 张' : '随机 ' + cfg.randomMin + '~' + cfg.randomMax + ' 张';
+}
+function pickChapterImageItems(items, cfg) {
+  const all = arr(items);
+  if (!all.length) return [];
+  cfg = normImageGenCount(Object.assign({}, cfg || {}));
+  let want;
+  if (cfg.countMode === 'fixed') {
+    want = Math.min(all.length, cfg.fixedCount);
+    return all.slice(0, want);
+  }
+  want = Math.min(all.length, randInt(cfg.randomMin, cfg.randomMax));
+  // 随机模式：随机挑 want 条（不总是前几条）
+  const pool = all.slice();
+  for (let i = pool.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = pool[i]; pool[i] = pool[j]; pool[j] = t;
+  }
+  return pool.slice(0, want);
+}
 async function generateChapterImages(st, c) {
   const cfg = settings.imageGen || {};
   if (!cfg.enabled) return;
-  const items = chapterImageItems(c);
+  const allItems = chapterImageItems(c);
+  if (!allItems.length) return;
+  const items = pickChapterImageItems(allItems, cfg);
   if (!items.length) return;
   const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
   if (!base) { notify('warning', '图片生成：还没有填写接口地址（Base URL），本话配图已跳过'); return; }
@@ -3037,6 +3167,12 @@ function openLightbox(src) {
 }
 
 // ---------- LOFTER 视图 ----------
+// 楼中楼：评论 / 回复带 replyTo 时显示「回复 @某人」
+function replyToHTML(c) {
+  const to = str(c && (c.replyTo || c.reply_to), '');
+  if (!to) return '';
+  return '<span class="jr-reply-to">回复 @' + esc(to.replace(/^@+/, '')) + '</span> ';
+}
 function viewLofter(st, c) {
   c = c || currentChapter(st);
   if (!c) return emptyHTML();
@@ -3060,7 +3196,7 @@ function viewLofter(st, c) {
     if (p.comments && p.comments.length) {
       html += '  <details class="jr-replies"><summary>查看 ' + p.comments.length + ' 条评论</summary>';
       p.comments.forEach((cm, j) => {
-        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span><span class="jr-reply-like">❤ ' + fmtLikes(cm.likes) + '</span>' + zhHTML(cm, 'lofter:' + p.id + ':c' + j) + '</div>';
+        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span>' + replyToHTML(cm) + '<span class="jr-reply-body">' + escBr(cm.body) + '</span><span class="jr-reply-like">❤ ' + fmtLikes(cm.likes) + '</span>' + zhHTML(cm, 'lofter:' + p.id + ':c' + j) + '</div>';
       });
       html += '  </details>';
     }
@@ -3093,7 +3229,7 @@ function viewX(st, c) {
     if (t.replies && t.replies.length) {
       html += '  <details class="jr-replies"><summary>查看 ' + t.replies.length + ' 条回复</summary>';
       t.replies.forEach((r, j) => {
-        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(r.author) + '</span><span class="jr-reply-body">' + escBr(r.body) + '</span><span class="jr-reply-like">❤ ' + fmtLikes(r.likes) + '</span>' + zhHTML(r, 'x:' + t.id + ':r' + j) + '</div>';
+        html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(r.author) + '</span>' + replyToHTML(r) + '<span class="jr-reply-body">' + escBr(r.body) + '</span><span class="jr-reply-like">❤ ' + fmtLikes(r.likes) + '</span>' + zhHTML(r, 'x:' + t.id + ':r' + j) + '</div>';
       });
       html += '  </details>';
     }
@@ -3175,14 +3311,32 @@ function closeAuthorModal() {
   if (authorModalEl && authorModalEl.parentNode) authorModalEl.parentNode.removeChild(authorModalEl);
   authorModalEl = null;
 }
+// 简介里像密码线索的行高亮显示，方便读者一眼看到
+function bioHTML(bio) {
+  if (!bio) return '<span class="jr-dim">（这个人很懒，什么都没写）</span>';
+  return String(bio).split(/\r?\n/).map(line => {
+    const isClue = /密码|パスワード|password|passcode|合言葉|暗号/i.test(line);
+    return '<div class="jr-bio-line' + (isClue ? ' jr-clue' : '') + '">' + escBr(line) + '</div>';
+  }).join('');
+}
 function openAuthorModal(name, no) {
   const st = state || loadState();
+  const chapters = arr(st && st.chapters);
   let c = null;
-  if (no !== null && no !== undefined) c = arr(st && st.chapters).filter(x => x.no === no)[0] || null;
+  if (no !== null && no !== undefined) c = chapters.filter(x => x.no === no)[0] || null;
   c = c || currentChapter(st);
   const data = c && c.platforms && c.platforms.pixiv;
   const authors = arr(data && data.authors);
-  const a = authors.filter(x => x.name === name)[0] || { name: name, bio: '', followers: 0 };
+  let a = authors.filter(x => x.name === name)[0];
+  // 本话里找不到主页（比如看的是旧话 / 作者只在别的话里出现过）：去其它话里找同名主页，优先有简介的
+  if (!a) {
+    chapters.forEach(ch => {
+      const pd = ch.platforms && ch.platforms.pixiv;
+      const hit = arr(pd && pd.authors).filter(x => x.name === name)[0];
+      if (hit && (!a || (!str(a.bio, '') && str(hit.bio, '')))) a = hit;
+    });
+  }
+  if (!a) a = { name: name, bio: '', followers: 0 };
   const works = arr(data && data.works).filter(w => w.author === name);
   closeAuthorModal();
   const mask = document.createElement('div');
@@ -3193,7 +3347,7 @@ function openAuthorModal(name, no) {
     '<div class="jr-author-meta"><div class="jr-author-name">' + esc(a.name) + '</div><div class="jr-post-sub">Pixiv 投稿者 · 粉丝 ' + fmtLikes(a.followers) + ' · 本话投稿 ' + works.length + ' 篇</div></div>' +
     '<button class="jr-btn jr-mini" data-act="close-author">关闭</button></div>' +
     '<div class="jr-author-bio-title">主页简介</div>' +
-    '<div class="jr-author-bio">' + (a.bio ? escBr(a.bio) : '<span class="jr-dim">（这个人很懒，什么都没写）</span>') + '</div>' +
+    '<div class="jr-author-bio">' + bioHTML(a.bio) + '</div>' +
     '<div class="jr-author-works">' + works.map(w => '<div class="jr-author-work"><span class="jr-ao3-chip">' + esc(w.type) + '</span> ' + esc(w.title) + (w.lock && !w.unlocked ? ' <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div>').join('') + '</div>' +
     '</div>';
   mask.addEventListener('click', ev => {
@@ -3237,7 +3391,7 @@ function viewAo3(st, c) {
       if (w.comments && w.comments.length) {
         html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条评论</summary>';
         w.comments.forEach((cm, j) => {
-          html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'ao3:' + w.id + ':c' + j) + '</div>';
+          html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span>' + replyToHTML(cm) + '<span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'ao3:' + w.id + ':c' + j) + '</div>';
         });
         html += '  </details>';
       }
@@ -3262,7 +3416,7 @@ function viewPixiv(st, c) {
     const hl = ui.highlightId && ui.highlightId === w.id ? ' jr-hl' : '';
     html += '<article class="jr-px-card' + hl + '" data-item-id="' + esc(w.id) + '">';
     html += '  <div class="jr-px-head"><span class="jr-avatar" style="background:' + avatarColor(w.author) + '">' + avatarOf(w.author) + '</span>' +
-      '<div><div class="jr-author"><button class="jr-author-link" data-act="open-author" data-name="' + esc(w.author) + '" data-no="' + c.no + '" title="查看作者主页">' + esc(w.author) + '</button></div>' +
+      '<div><div class="jr-author"><button class="jr-author-link" data-act="open-author" data-name="' + esc(w.author) + '" data-no="' + c.no + '" title="查看作者主页（简介里可能有密码线索）">' + esc(w.author) + '</button> <span class="jr-author-home-tip">主页</span></div>' +
       '<div class="jr-post-sub">' + esc(typeLabel[w.type] || w.type) + (w.lock ? ' · <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div></div></div>';
     html += '  <h3 class="jr-px-title">' + esc(w.title) + '</h3>';
     if (w.lock && !w.unlocked) {
@@ -3280,7 +3434,7 @@ function viewPixiv(st, c) {
       if (w.comments && w.comments.length) {
         html += '  <details class="jr-replies"><summary>查看 ' + w.comments.length + ' 条コメント</summary>';
         w.comments.forEach((cm, j) => {
-          html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span><span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'pixiv:' + w.id + ':c' + j) + '</div>';
+          html += '<div class="jr-reply"><span class="jr-reply-author">' + esc(cm.author) + '</span>' + replyToHTML(cm) + '<span class="jr-reply-body">' + escBr(cm.body) + '</span>' + zhHTML(cm, 'pixiv:' + w.id + ':c' + j) + '</div>';
         });
         html += '  </details>';
       }
@@ -3307,7 +3461,7 @@ function renderPost(p, idx, c) {
   if (p.replies && p.replies.length) {
     html += '  <details class="jr-replies"><summary>查看 ' + p.replies.length + ' 条回复</summary>';
     p.replies.forEach(r => {
-      html += '<div class="jr-reply"><span class="jr-reply-author">@' + esc(r.author) + '</span>' +
+      html += '<div class="jr-reply"><span class="jr-reply-author">@' + esc(r.author) + '</span>' + replyToHTML(r) +
         '<span class="jr-reply-body">' + escBr(r.body) + '</span>' +
         '<span class="jr-reply-like">👍 ' + fmtLikes(r.likes) + '</span></div>';
     });
@@ -3452,6 +3606,7 @@ function enabledPlatformNames() {
 // ---------- 平台管理页（设置下的子页，不是标签页） ----------
 function viewPlatforms() {
   const ig = settings.imageGen || {};
+  const igc = normImageGenCount(Object.assign({}, ig));
   const key = loadImageKey();
   let html = '';
 
@@ -3479,7 +3634,19 @@ function viewPlatforms() {
     html += '    </label>';
     html += '  </div>';
     html += '  <div class="jr-pf-intro">' + esc(p.intro) + '</div>';
-    html += '  <div class="jr-pf-meta"><span>语言：' + esc(p.langNote) + '</span><span>' + esc(p.tokenHint) + '</span></div>';
+    html += '  <div class="jr-pf-meta"><span>语言：' + esc(p.locked ? p.langNote : '默认全中文（可在下方切换）') + '</span><span>' + esc(p.tokenHint) + '</span></div>';
+    if (!p.locked && p.status === 'ready') {
+      // v2.7.0：每个平台单独选内容语言（全中文 / 中日英混杂 / 其他语言混杂；非中文一律附中文译文）
+      const lang = normPlatformLang(settings.platformLang && settings.platformLang[p.id]);
+      html += '  <div class="jr-row jr-pf-langrow">';
+      html += '    <label class="jr-field jr-pf-lang"><span>内容语言</span><select class="jr-select" data-set="platformLang.' + esc(p.id) + '"' + (on ? '' : ' disabled') + '>';
+      Object.keys(PLATFORM_LANGS).forEach(k => {
+        html += '<option value="' + k + '"' + (lang === k ? ' selected' : '') + '>' + esc(PLATFORM_LANGS[k]) + '</option>';
+      });
+      html += '    </select></label>';
+      html += '    <span class="jr-dim jr-pf-lang-tip">' + (lang === 'zh' ? '全中文（默认）' : '非中文内容都会附中文译文') + '</span>';
+      html += '  </div>';
+    }
     if (!p.locked && on && p.status === 'ready') {
       html += '  <div class="jr-row jr-pf-openrow"><button class="jr-btn jr-mini" data-act="open-pfwin" data-pfopen="' + esc(p.id) + '">' + (ui.pfWin[p.id] ? '关闭 ' : '打开 ') + esc(p.name) + ' 独立窗口</button></div>';
     }
@@ -3515,8 +3682,26 @@ function viewPlatforms() {
   // 5) 图片生成 API
   html += '<div class="jr-block">';
   html += '  <div class="jr-block-title">图片生成 API（可选）</div>';
-  html += '  <p class="jr-dim">给同人图 / 插画类内容配一个生图接口：OpenAI 兼容格式（<code>POST {接口地址}/images/generations</code>）。不配置也能正常用，卡片只显示文字；启用后，每次更新一话时会自动把本话所有配图<b>一起批量生成</b>并缓存，打开平台窗口时直接显示图片（不需要逐张点按钮）。</p>';
+  html += '  <p class="jr-dim">给同人图 / 插画类内容配一个生图接口：OpenAI 兼容格式（<code>POST {接口地址}/images/generations</code>）。不配置也能正常用，卡片只显示文字；启用后，每次更新一话时会按下面设置的张数，把本话带画面标签的配图<b>一起批量生成</b>并缓存，打开平台窗口时直接显示图片（不需要逐张点按钮）。</p>';
   html += '  <label class="jr-check"><input type="checkbox" data-set="imageGen.enabled"' + (ig.enabled ? ' checked' : '') + '><span>启用图片生成</span></label>';
+
+  // v2.7.0：每话生图数量 —— 固定张数 / 随机范围（二选一）
+  html += '  <div class="jr-imgcount">';
+  html += '    <div class="jr-imgcount-title">每话生成图片数量（固定张数 / 随机范围，二选一）</div>';
+  html += '    <div class="jr-row jr-imgcount-modes">';
+  html += '      <label class="jr-check"><input type="radio" name="jr-img-count" data-set="imageGen.countMode" value="fixed"' + (igc.countMode === 'fixed' ? ' checked' : '') + '><span>固定张数</span></label>';
+  html += '      <label class="jr-check"><input type="radio" name="jr-img-count" data-set="imageGen.countMode" value="random"' + (igc.countMode === 'random' ? ' checked' : '') + '><span>随机范围</span></label>';
+  html += '    </div>';
+  if (igc.countMode === 'fixed') {
+    html += '    <label class="jr-field"><span>每话固定生成几张（1~20）</span><input class="jr-input" type="number" min="1" max="20" step="1" data-set="imageGen.fixedCount" value="' + igc.fixedCount + '"></label>';
+  } else {
+    html += '    <div class="jr-row jr-imgcount-range">';
+    html += '      <label class="jr-field"><span>最少张数（1~20）</span><input class="jr-input" type="number" min="1" max="20" step="1" data-set="imageGen.randomMin" value="' + igc.randomMin + '"></label>';
+    html += '      <label class="jr-field"><span>最多张数（1~20）</span><input class="jr-input" type="number" min="1" max="20" step="1" data-set="imageGen.randomMax" value="' + igc.randomMax + '"></label>';
+    html += '    </div>';
+  }
+  html += '    <p class="jr-dim">当前：' + esc(imageCountLabel(ig)) + '。每次更新一话时在本话带画面标签的内容里挑这么多条生成（不够就按实际条数）。</p>';
+  html += '  </div>';
 
   html += '  <div class="jr-form">';
   html += '    <label class="jr-field"><span>接口地址（Base URL）</span><input class="jr-input" data-set="imageGen.baseUrl" value="' + esc(ig.baseUrl) + '" placeholder="https://api.openai.com/v1"></label>';
@@ -3705,6 +3890,7 @@ function onRootChange(e) {
 
   let val;
   if (el.type === 'checkbox') val = !!el.checked;
+  else if (el.type === 'radio') { if (!el.checked) return; val = el.value; }
   else if (el.type === 'number' || el.type === 'range') val = Number(el.value);
   else val = el.value;
 
@@ -3712,6 +3898,11 @@ function onRootChange(e) {
   else settings[key] = val;
 
   if (key === 'hiatusChance') settings.hiatusChance = clamp(settings.hiatusChance, 0, 40);
+  if (key.indexOf('imageGen.') === 0) normImageGenCount(settings.imageGen);
+  if (key.indexOf('platformLang.') === 0) {
+    const pid = key.split('.')[1];
+    settings.platformLang[pid] = normPlatformLang(settings.platformLang[pid]);
+  }
   if (key === 'imageGen.template' && !String(val).trim()) settings.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
   if (key === 'imageGen.negative' && !String(val).trim()) settings.imageGen.negative = DEFAULT_IMAGE_NEGATIVE;
   saveSettings();
@@ -3856,7 +4047,7 @@ function openUpdateModal() {
     '      <textarea class="jr-textarea" id="jr-modal-note" placeholder="例：主角在雨中对宿敌摊牌，觉醒第二形态；结尾镜头给到天台上的神秘人。"></textarea></label>',
     '    <label class="jr-field"><span>标题（可选）</span>',
     '      <input class="jr-input" id="jr-modal-title" placeholder="留空由 AI 拟定"></label>',
-    '    <div class="jr-modal-note">将调用一次 AI，同步生成：' + esc(['萝卜王'].concat(enPfs).join(' / ')) + ' 的内容' + (willImg ? '，并批量生成本话配图' : '') + '（约 3~8k tokens）。各平台在各自的独立窗口里查看。</div>',
+    '    <div class="jr-modal-note">将调用一次 AI，同步生成：' + esc(['萝卜王'].concat(enPfs).join(' / ')) + ' 的内容' + (willImg ? '，并批量生成本话配图（' + esc(imageCountLabel(settings.imageGen)) + '）' : '') + '（约 5~12k tokens）。各平台在各自的独立窗口里查看。</div>',
     '  </div>',
     '  <div class="jr-modal-actions">',
     '    <button class="jr-btn" data-mact="cancel">取消</button>',
@@ -4126,6 +4317,35 @@ let bootRetryCount = 0;
 let entryTimer = null;
 let onWindowResize = null;
 
+// v2.7.0：窗口尺寸变化 / 屏幕旋转 / 输入框变高后，把已打开的平台窗口重新摆回视口内、停在入口开关上方
+function layoutPfWindows() {
+  const v = vp();
+  const limit = entryBarTop() - 8;
+  PF_WIN_ORDER.forEach(pf => {
+    const el = pfEls[pf];
+    if (!el) return;
+    let pos;
+    if (ui.pfPos[pf]) {
+      pos = {
+        left: parseFloat(ui.pfPos[pf].left) || 0,
+        top: parseFloat(ui.pfPos[pf].top) || 0,
+        width: parseFloat(ui.pfPos[pf].width) || el.offsetWidth || 340,
+        height: parseFloat(ui.pfPos[pf].height) || el.offsetHeight || 480,
+      };
+      pos.width = Math.max(220, Math.min(pos.width, v.w - 16));
+      pos.height = Math.max(180, Math.min(pos.height, Math.max(180, limit - 12)));
+      pos.left = Math.max(8, Math.min(v.w - pos.width - 8, pos.left));
+      pos.top = Math.max(8, Math.min(Math.max(8, limit - pos.height), pos.top));
+    } else {
+      pos = pfDefaultPos(pf);
+    }
+    el.style.left = pos.left + 'px';
+    el.style.top = pos.top + 'px';
+    el.style.width = pos.width + 'px';
+    el.style.height = pos.height + 'px';
+  });
+}
+
 function onResize() {
   if (root) {
     if (vp().w <= 768) {
@@ -4135,7 +4355,9 @@ function onResize() {
       root.style.bottom = '';
     }
     syncPanelKeyboard();
+    if (ui.open) lockPanelToViewport();
   }
+  layoutPfWindows();
 }
 
 function boot() {
