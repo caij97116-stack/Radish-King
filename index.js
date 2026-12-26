@@ -5,10 +5,14 @@
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
  *   v2.0.0：把原酒馆助手脚本 v1.1.3 的完整功能移植为酒馆官方扩展（入口是输入框上方的开关）。
  *   v2.1.0：升级第一步——扩展设置面板（平台管理页、跨平台链接开关、翻译开关、生成档位、生图 API 设置）。
- *   v2.1.1：新增参考数据库 lexicon.js（网络用语 / 梗 / 串子话术，供提示词与后续 AI 参考；本版尚未接入生成流程）。
+ *   v2.1.1：新增参考数据库 lexicon.js（网络用语 / 梗 / 串子话术，供提示词与后续 AI 参考）。
  *   v2.1.2：数据模型 v2（chatMetadata.radish_hub，自动迁移旧 jump_reader_hub）+ 作品设定向导（类型/标签/热度/平台）
  *     + 萝卜王论坛改名与术语/分区随作品类型变化 + 王冠战 stats（crownVotes/crownPoints/rank/delta/streak/crownTitle）
  *     + 信息边界规则（读者不知道世界书 / 隐藏设定 / 未揭晓伏笔）。
+ *   v2.1.3（原第 4、5 批合并）：萝卜王子导航——作品主页（封面/作者/评分/在读/简介/章节列表/粉丝应援榜）
+ *     + 王冠战榜（rivals 5~9 部虚构对手作品、名次对齐、升降、连冠、反超提示；老数据自动补对手）
+ *     + 活人感（常驻网友 cast 跨话延续、persona 复用、风格规则与 few-shot 示例、lexicon 接入提示词、
+ *     本地活人感质检 realismCheck 并在本话页提示，可在设置里关闭）。
  *     平台注册表见 PLATFORMS；默认只启用「萝卜王」，其他平台（LOFTER / AO3 / Pixiv / X）
  *     在「设置 → 平台管理」里按需开启。跨平台链接默认关闭，必须在平台管理页手动开启。
  *
@@ -21,7 +25,9 @@
  *   平台元数据加到 PLATFORMS；标签页加到 TABS；非标签页（如平台管理页）加到 PAGES。
  */
 
-const VERSION = '2.1.2';
+import { promptLexicon } from './lexicon.js';
+
+const VERSION = '2.1.3';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';        // v2.0.0 的聊天数据键（只读兼容 / 迁移来源）
 const CHAT_KEY_V2 = 'radish_hub';          // v2.1.2 起的新键：萝卜王数据模型 v2
@@ -51,6 +57,19 @@ const PACES = {
 };
 
 const UPDATE_RE = /(新一话|新的一话|新话|这话更新|更新了|本周更新|连载更新|休刊|人气投票|顺位(?:发表|公布)|单行本(?:发售|上市)|卷头彩页|读者调查|彩页|下一话)/;
+
+// 活人感：AI 腔禁用词 / 句式（本地质检用）
+const AI_PHRASES = ['总的来说', '整体来看', '不得不说', '作为读者', '值得一看', '这一话整体', '这一章整体', '综上所述', '可以看出', '令人期待', '堪称', '无疑是', '不仅', '而且', '更是将'];
+
+// 活人感：少样本示例（手写，只学语气和长度，不要照抄；不涉及真实作品/真人）
+const FEW_SHOT_EXAMPLES = [
+  '【短帖】「第三页背景招牌写着『雨夜』，和第一话开头一模一样……细思极恐」',
+  '【尖叫楼】「啊啊啊啊啊啊啊」「啊啊啊我死了」「啊啊啊啊（复读）」',
+  '【阴阳怪气】「哇，作者真是太有创意了呢，又失忆」',
+  '【跑题水帖】「求个原图，想当壁纸」「话说隔壁那部更新了没」',
+  '【长评】「把第2页和第14页对比着看：同样是对峙构图，上次主角在左，这次换到右边了。分镜是反着来的，意思就是两个人的位置调过来了——之前是他求人，现在轮到对面了。」',
+  '【回复】「+1」「笑死」「楼主说得对」「楼上你礼貌吗」「蹲后续」',
+];
 
 const BUSY_TEXTS = [
   '编辑部正在排版…',
@@ -639,6 +658,7 @@ function loadState() {
       console.log('[读者反响] 已把旧版读者反响数据迁移为萝卜王数据 v2（旧数据保留在原键，不删除）');
     }
     st = migrateState(st);
+    ensureRivals(st);
     if (fromLegacy) meta[CHAT_KEY_V2] = st;
     return st;
   } catch (e) {
@@ -755,15 +775,16 @@ function buildPrompt(o) {
     '  "cliffhanger": "结尾悬念/下' + unit + '预告（≤30字）",',
     '  "editor_note": "责编寄语（≤20字，平台责编口吻）",',
     '  "stats": { "crownVotes": 18342, "rank": 3, "crownPoints": 82, "delta": 5 },',
+    o.needRivals ? '  "rivals": [ { "title": "同平台其它作品名（虚构）", "type": "' + wt.label + '", "author": "笔名", "crownPoints": 85 } ],' : '',
     '  "trending": ["#标签1#", "#标签2#", "#标签3#"],',
     '  "danmaku": [',
     '    { "at": "第1' + (wt.type === 'novel' || wt.type === 'short_drama' || wt.type === 'anime' ? '段' : '页') + '", "text": "前排！", "tone": "hot" }',
     '  ],',
     '  "posts": [',
-    '    { "board": "' + boards[0] + '", "author": "论坛ID", "badge": "铁粉5", "title": "帖子标题", "body": "帖子正文", "likes": 128, "tag": "", "location": "广东", "replies": [ { "author": "回复者ID", "body": "回复内容", "likes": 8 } ] }',
+    '    { "board": "' + boards[0] + '", "persona": "p_radish_01", "author": "论坛ID", "badge": "铁粉5", "title": "帖子标题", "body": "帖子正文", "anchor": "第3页 背景招牌", "likes": 128, "tag": "", "location": "广东", "replies": [ { "author": "回复者ID", "persona": "p_radish_03", "body": "回复内容", "likes": 8 } ] }',
     '  ]',
     '}',
-  ].join('\n');
+  ].filter(Boolean).join('\n');
 
   const lines = [
     '【幕后任务】',
@@ -792,6 +813,16 @@ function buildPrompt(o) {
     '· ' + wt.reader + '可以猜、可以脑补、可以猜错、可以造谣、可以玩梗、可以站错 CP——但猜测必须是不确定口吻（「我赌五毛」「不会吧」「盲猜」），并且不能恰好说中未公开的真相。',
     ''
   );
+  // 常驻网友（跨话人设）
+  lines.push('【常驻网友 · 优先让老人出场】');
+  if (o.castDigest) {
+    lines.push(o.castDigest);
+    lines.push('· 每' + unit + '至少 40% 的帖子由上面这些常驻网友发（persona 填他们的 id，author 用他们的 handle）；可以加 1~2 个新人（persona 留空）。');
+    lines.push('· 老人要有人设连续性：考据党会翻旧账、串子会重复口头禅、CP 粉从第一' + unit + '追到现在；可以让他们互相点名、对线、被打脸。');
+  } else {
+    lines.push('· 这是本作第一批帖子：请创造 5~8 个有记忆点的网友（不同立场、不同说话习惯），author 会被记住，以后每一' + unit + '继续出现。');
+  }
+  lines.push('');
   if (hiatusBlock) lines.push(hiatusBlock, '');
 
   const level = settings.compact ? 'compact' : (settings.generationLevel || 'standard');
@@ -822,6 +853,25 @@ function buildPrompt(o) {
     '5. 王冠战数据：crownVotes 为本期王冠票数（几千到几万），rank 为萝卜王王冠战名次（1~20，越小越好），crownPoints 为 0~100 的王冠值，delta 为相比上期的名次变化（正数 = 上升）。',
     '6. 内容必须紧扣本' + unit + '剧情与角色；不要编造本作没有的设定；不要出现真实作品名（玩梗最多 1 处）。',
     '7. 不要重复往期的帖子标题与 ID。',
+    o.needRivals ? '8. 同时给出 rivals：5~9 部同平台其它作品的虚构信息（作品名、类型、作者笔名、本期王冠值 crownPoints 1~100），用来填满王冠战榜单；不要用真实作品名。' : '',
+    '',
+    '【活人感规则 · 尽量做到】',
+    '· 长度分布：≥40% 的帖子正文 ≤25 字；约 30% 是 26~80 字；约 20% 是 81~200 字；最多 2 条长帖（200~400 字，只给考据党/长评）。回复大多 ≤20 字。',
+    '· 允许瑕疵（每条随机 0~2 种）：错别字（后面跟「（打错了）」）、漏标点、连打「？？？」「！！！」、缩写（xs、笑死、yyds、awsl、破防、绷不住、（））、emoji。',
+    '· 禁止 AI 腔：不要「总的来说」「整体来看」「不得不说」「作为读者」「值得一看」「综上所述」「堪称」「无疑是」；不要每条都分析剧情；不要排比、三连形容词；不要每条都礼貌客观。',
+    '· 跑题与噪音：10%~20% 的帖子与剧情无关（水帖、求资源、晒谷、催更别的作品、版务）；至少 1 条 0 回复帖；允许整楼复读同一句（尖叫楼）。',
+    '· 锚点：每条帖子必须引用本' + unit + '一个具体细节（台词/画面/动作/数字），写进 anchor 字段。',
+    '· 立场梯度：真心吹的、阴阳怪气的、真骂的、无所谓的、只看 CP 的、只看脸的都要有；比例按作品热度（' + heat.label + '）调整。',
+    '· 点赞幂律：大多数帖子 <100 赞，热帖 500~5000 赞，不要均匀分布。',
+    '· 串子 / 钓鱼帖不超过 10%，而且通常会被其他网友识破（「一眼串」「串子差不多得了」）。',
+  );
+  if (o.lexicon) {
+    lines.push('', '【可参考的网络用语（随机挑的，少量取用 ≤3 个，不要堆梗；没列出的梗也可以自己发挥）】', o.lexicon);
+  }
+  if (o.examples) {
+    lines.push('', '【示例（只学语气和长度，不要照抄）】', o.examples);
+  }
+  lines.push(
     '',
     '【输出】',
     '只输出一个 JSON 对象，不要 ```json 代码块，不要任何前后说明。结构：',
@@ -1045,6 +1095,190 @@ function normalizeChapter(data, no, opt) {
 }
 
 // ============================================================
+// 王冠战：对手作品 rivals 与榜单
+// ============================================================
+function normalizeRivals(raw) {
+  return arr(raw).map(r => {
+    if (!r || typeof r !== 'object') return null;
+    const title = str(r.title || r.name, '');
+    if (!title) return null;
+    return {
+      id: 'r_' + hashStr(title).toString(36),
+      title: title.slice(0, 24),
+      type: str(r.type || r.workType, ''),
+      author: str(r.author, '佚名'),
+      crownPoints: Math.round(clamp(num(r.crownPoints !== undefined ? r.crownPoints : r.popularity, randInt(40, 90)), 1, 100)),
+      rank: 0, prevRank: 0, streak: 0, tagline: str(r.tagline, ''),
+    };
+  }).filter(Boolean).slice(0, 9);
+}
+
+// 把对手作品合并进 st.rivals，并让榜单名次和本作 chapter.stats.rank 对齐
+function updateRivals(st, chapter, rawRivals) {
+  const ours = clamp(num(chapter.stats.crownPoints, 70), 1, 100);
+  let rivals = arr(st.rivals).map(r => Object.assign({}, r));
+  const fresh = normalizeRivals(rawRivals);
+  if (!rivals.length && fresh.length) {
+    rivals = fresh;
+  } else if (rivals.length) {
+    rivals.forEach(r => {
+      const hit = fresh.filter(f => f.title === r.title)[0];
+      if (hit) r.crownPoints = hit.crownPoints;
+      else r.crownPoints = Math.round(clamp(num(r.crownPoints, 60) + randInt(-4, 4), 5, 100));
+    });
+    fresh.forEach(f => { if (!rivals.some(r => r.title === f.title) && rivals.length < 9) rivals.push(f); });
+  }
+  if (!rivals.length) { st.rivals = []; return; }
+
+  const prevRanks = {};
+  rivals.forEach(r => { if (num(r.rank, 0) > 0) prevRanks[r.id] = num(r.rank, 0); });
+  const want = clamp(num(chapter.stats.rank, 5) - 1, 0, rivals.length);
+  rivals.sort((a, b) => b.crownPoints - a.crownPoints);
+  rivals.forEach((r, i) => {
+    // 高出/低于本作，保证「恰有 want 个对手排在我们前面」
+    if (i < want) r.crownPoints = Math.min(100, Math.max(ours + 1, ours + (want - i)));
+    else r.crownPoints = Math.max(1, Math.min(ours - 1, ours - (i - want + 1)));
+  });
+  rivals.sort((a, b) => b.crownPoints - a.crownPoints);
+  rivals.forEach((r, i) => {
+    r.rank = i < want ? i + 1 : i + 2;
+    const was = prevRanks[r.id];
+    r.prevRank = was || r.rank;
+    r.streak = r.rank === 1 ? (was === 1 ? num(r.streak, 0) + 1 : 1) : 0;
+    r.crownTitle = crownTitleOf(r.rank);
+  });
+  chapter.stats.rank = want + 1;
+  chapter.stats.crownTitle = crownTitleOf(chapter.stats.rank);
+  st.rivals = rivals;
+}
+
+// 合并本作 + 对手 → 王冠战榜（按名次排序）
+function crownBoard(st, chapter) {
+  const c = chapter || (st && st.chapters && st.chapters[0]);
+  if (!c) return [];
+  const lx = lxOf(st);
+  const prof = profileOf(st);
+  const list = [{
+    mine: true, id: 'mine', title: currentTitle(st), type: lx.label, author: str(prof.authorName, '本作'),
+    crownPoints: c.stats.crownPoints, rank: c.stats.rank, prevRank: c.stats.rank - num(c.stats.delta, 0),
+    streak: num(c.stats.streak, 0), delta: num(c.stats.delta, 0),
+    crownTitle: c.stats.crownTitle || crownTitleOf(c.stats.rank),
+  }];
+  arr(st.rivals).forEach(r => {
+    const rank = num(r.rank, 99);
+    list.push({
+      id: r.id, title: r.title, type: r.type || '作品', author: r.author || '佚名',
+      crownPoints: r.crownPoints, rank: rank, prevRank: num(r.prevRank, rank),
+      streak: num(r.streak, 0), delta: num(r.prevRank, rank) - rank,
+      crownTitle: crownTitleOf(rank),
+    });
+  });
+  list.sort((a, b) => a.rank - b.rank);
+  return list;
+}
+
+// ============================================================
+// 活人感：常驻网友 cast + 本地质检
+// ============================================================
+function castList(st, platform) {
+  const c = st && st.cast && st.cast[platform || 'radish'];
+  return Array.isArray(c) ? c : [];
+}
+
+function castDigest(st, platform, max) {
+  const list = castList(st, platform || 'radish').slice(0, max || 14);
+  if (!list.length) return '';
+  return list.map(p => {
+    const last = p.history && p.history.length ? p.history[p.history.length - 1] : null;
+    return '- ' + p.id + ' @' + p.handle + ' [' + [p.faction, p.stance, p.badge].filter(Boolean).join('·') + ']' +
+      (p.style ? ' 风格：' + p.style : '') + (last ? ' 最近：第' + last.chapter + '话' + last.did : '');
+  }).join('\n');
+}
+
+// 生成后：老人追加 history，新人加入 cast（每人最多保留 5 条 history，cast 上限 20 人）
+function updateCast(st, chapter) {
+  if (!st.cast || typeof st.cast !== 'object') st.cast = {};
+  const list = castList(st, 'radish').slice();
+  const byId = {};
+  list.forEach(p => { byId[p.id] = p; });
+  let seq = list.reduce((m, p) => {
+    const n = parseInt(String(p.id || '').replace(/\D+/g, ''), 10);
+    return Math.max(m, isNaN(n) ? 0 : n);
+  }, 0);
+  function didText(post) {
+    const t = str(post.title, '') || str(post.body, '');
+    return '发了《' + t.slice(0, 18) + '》';
+  }
+  function touch(post) {
+    if (!post) return;
+    const pid = str(post.persona, '');
+    if (pid && byId[pid]) {
+      const p = byId[pid];
+      p.history = arr(p.history).concat([{ chapter: chapter.no, did: didText(post) }]).slice(-5);
+      post.author = p.handle;
+      if (!post.badge && p.badge) post.badge = p.badge;
+      return;
+    }
+    if (list.length >= 20) return;
+    seq += 1;
+    const id = 'p_radish_' + String(seq).padStart(2, '0');
+    const np = {
+      id: id, handle: post.author || ('网友' + seq), faction: post.board || '', style: '', stance: '',
+      badge: post.badge || '', catchphrases: [],
+      history: [{ chapter: chapter.no, did: didText(post) }],
+      followers: randInt(20, 800), joinedAt: chapter.no,
+    };
+    list.push(np);
+    byId[id] = np;
+    post.persona = id;
+  }
+  radishPosts(chapter).forEach(post => { touch(post); });
+  st.cast.radish = list;
+}
+
+// 本地活人感质检：返回问题列表（空 = 通过）
+function realismCheck(chapter) {
+  const out = [];
+  const posts = radishPosts(chapter);
+  if (!posts.length) return out;
+  const lens = posts.map(p => String(p.body || '').length);
+  const shortPct = Math.round(lens.filter(n => n <= 25).length / posts.length * 100);
+  if (shortPct < 40) out.push('短帖（≤25字）只占 ' + shortPct + '%，建议 ≥40%');
+  const zero = posts.filter(p => !p.replies || !p.replies.length).length;
+  if (!zero) out.push('没有 0 回复的帖子');
+  const long = lens.filter(n => n > 200).length;
+  if (long > 2) out.push('长帖（>200字）有 ' + long + ' 条，建议 ≤2 条');
+  const heads = {};
+  posts.forEach(p => { const h = String(p.body || '').slice(0, 4); if (h) heads[h] = (heads[h] || 0) + 1; });
+  if (Object.keys(heads).some(h => heads[h] > 1)) out.push('有帖子开头重复');
+  const all = posts.map(p => (p.title || '') + ' ' + (p.body || '')).join('\n');
+  const hits = AI_PHRASES.filter(w => all.indexOf(w) >= 0);
+  if (hits.length) out.push('出现 AI 腔用词：' + hits.slice(0, 4).join('、'));
+  const noAnchor = posts.filter(p => !str(p.anchor, '')).length;
+  if (noAnchor) out.push(noAnchor + ' 条帖子没有 anchor（引用本' + lxOf(state).unit + '具体细节）');
+  const likes = posts.map(p => num(p.likes, 0)).sort((a, b) => a - b);
+  const mid = likes[Math.floor(likes.length / 2)] || 0;
+  if (mid > 0 && likes[likes.length - 1] / mid < 3) out.push('点赞分布太均匀，热帖不够热');
+  return out;
+}
+
+// 老数据（v2.1.2 及以前）没有对手作品：按当前王冠值补一批虚构对手，榜单立刻能看
+const RIVAL_POOL = [
+  '转生后我在学院当咸鱼', '反派千金今天也在装乖', '退婚之后我成了首富', '关于我靠种田拯救世界这件事',
+  '开局一座破道观', '龙傲天他不想努力', '被退队后我捡到了魔王', '我在末世开便利店',
+  '师妹她只想摆烂', '重生之我是路人甲', '魔王大人今天也想退休', '修仙不如考公',
+];
+function ensureRivals(st) {
+  if (!st || arr(st.rivals).length || !arr(st.chapters).length) return;
+  const lx = lxOf(st);
+  const pool = RIVAL_POOL.slice().sort(() => Math.random() - 0.5).slice(0, 8);
+  const names = ['青柠', '白开水', '夜行灯', '半盏茶', '橘子汽水', '晚风', '纸飞机', '咸鱼翻身'];
+  updateRivals(st, st.chapters[0], pool.map((t, i) => ({
+    title: t, type: lx.label, author: names[i], crownPoints: 50 + ((i * 7) % 45),
+  })));
+}
+
+// ============================================================
 // 更新流程
 // ============================================================
 let busy = false;
@@ -1099,6 +1333,10 @@ async function runUpdate(opt) {
       .map(c => '第' + c.no + '话《' + c.title + '》');
 
     const lx = lxOf(st);
+    const digest = castDigest(st, 'radish');
+    const needRivals = !arr(st.rivals).length;
+    let lexicon = '';
+    try { lexicon = promptLexicon('radish', { n: 6 }); } catch (e) { lexicon = ''; }
     const prompt = buildPrompt({
       title: title,
       no: no,
@@ -1108,6 +1346,10 @@ async function runUpdate(opt) {
       hiatus: !!opt.hiatus,
       compact: !!settings.compact,
       profile: profileOf(st),
+      castDigest: digest,
+      needRivals: needRivals,
+      lexicon: lexicon,
+      examples: FEW_SHOT_EXAMPLES.join('\n'),
     });
 
     notify('info', '《' + title + '》第' + no + lx.unit + '开始印刷…');
@@ -1122,6 +1364,10 @@ async function runUpdate(opt) {
       chapter.stats.streak = 0;
     }
     chapter.stats.crownTitle = crownTitleOf(chapter.stats.rank);
+    // 王冠战对手榜单对齐 + 常驻网友 + 活人感质检
+    updateRivals(st, chapter, data.rivals);
+    updateCast(st, chapter);
+    chapter.qa = realismCheck(chapter);
 
     if (opt.replace) {
       st.chapters = st.chapters.filter(c => c.no !== no);
@@ -1230,6 +1476,7 @@ const ui = {
   open: false,
   tab: 'chapter',
   board: 'all',
+  radishView: 'forum',
   viewNo: null,
   busy: false,
   error: '',
@@ -1742,6 +1989,11 @@ function viewChapter(st) {
   if (c.editorNote) {
     html += '<div class="jr-editor">责编寄语：「' + esc(c.editorNote) + '」</div>';
   }
+  if (settings.realismCheck && c.qa && c.qa.length) {
+    html += '<div class="jr-qa"><div class="jr-qa-title">活人感质检 · ' + c.qa.length + ' 条提示</div><ul>';
+    c.qa.forEach(w => { html += '<li>' + esc(w) + '</li>'; });
+    html += '</ul><div class="jr-dim">只是本地启发式检查，不影响内容；可在设置里关掉。</div></div>';
+  }
   html += '  <div class="jr-chapter-foot">';
   html += '    <span>王冠票 ' + fmtNum(c.stats.crownVotes) + '</span>';
   html += '    <span>王冠值 ' + c.stats.crownPoints + '</span>';
@@ -1832,6 +2084,132 @@ function viewForum(st) {
   filtered.forEach((p, idx) => {
     html += renderPost(p, idx);
   });
+  return html;
+}
+
+// ---------- 萝卜王：子导航（作品主页 / 论坛 / 王冠战榜） ----------
+function radishNav(st) {
+  const v = ui.radishView || 'forum';
+  const items = [['home', '作品主页'], ['forum', '论坛'], ['crown', '王冠战榜']];
+  return '<div class="jr-radish-nav">' + items.map(it =>
+    '<button class="jr-rnav' + (v === it[0] ? ' active' : '') + '" data-rview="' + it[0] + '">' + it[1] + '</button>'
+  ).join('') + '</div>';
+}
+
+function viewRadish(st) {
+  const v = ui.radishView || 'forum';
+  const body = v === 'home' ? viewRadishHome(st) : v === 'crown' ? viewCrownBoard(st) : viewForum(st);
+  return radishNav(st) + body;
+}
+
+function deltaArrow(d) {
+  if (d > 0) return '<span class="jr-delta up">▲' + d + '</span>';
+  if (d < 0) return '<span class="jr-delta down">▼' + (-d) + '</span>';
+  return '<span class="jr-delta flat">—</span>';
+}
+
+// ---------- 萝卜王：作品主页 ----------
+function viewRadishHome(st) {
+  const lx = lxOf(st);
+  const prof = profileOf(st);
+  const c = st.chapters[0];
+  const title = currentTitle(st);
+  const heat = HEATS[prof.heat] || HEATS.normal;
+  const board = crownBoard(st, c);
+  const mine = board.filter(x => x.mine)[0] || { rank: c.stats.rank, crownPoints: c.stats.crownPoints, crownTitle: crownTitleOf(c.stats.rank), streak: c.stats.streak, delta: c.stats.delta };
+  const rating = (9.0 + ((num(c.stats.crownPoints, 70) % 10) / 10)).toFixed(1);
+  const readers = Math.max(1200, num(c.stats.crownVotes, 0) * 4 + 8600);
+  const author = str(prof.authorName, '') || '佚名老师';
+
+  let html = '';
+  html += '<div class="jr-home">';
+  html += '  <div class="jr-home-cover"><span>' + esc(title.slice(0, 1) || '作') + '</span></div>';
+  html += '  <div class="jr-home-info">';
+  html += '    <h2 class="jr-home-title">' + esc(title) + '</h2>';
+  html += '    <div class="jr-home-author">作者：' + esc(author) + '</div>';
+  html += '    <div class="jr-prof-tags"><span class="jr-badge on">' + esc(lx.label) + '</span><span class="jr-badge on">' + esc(heat.label) + '</span>' +
+    (prof.genres.length ? prof.genres.map(g => '<span class="jr-tag">' + esc(g) + '</span>').join('') : '') + '</div>';
+  html += '  </div>';
+  html += '</div>';
+  html += '<div class="jr-home-stats">';
+  html += '  <div><b>' + rating + '</b><span>评分</span></div>';
+  html += '  <div><b>' + fmtNum(readers) + '</b><span>在读</span></div>';
+  html += '  <div><b>' + st.chapters.length + '</b><span>已更' + esc(lx.unit) + '</span></div>';
+  html += '  <div><b>' + esc(lx.reader) + '</b><span>主读者群</span></div>';
+  html += '</div>';
+  if (str(prof.workDesc, '')) html += '<div class="jr-block"><div class="jr-block-title">作品简介</div><p class="jr-home-desc">' + escBr(prof.workDesc) + '</p></div>';
+  else if (c.summary) html += '<div class="jr-block"><div class="jr-block-title">最新剧情</div><p class="jr-home-desc">' + esc(c.summary) + '</p></div>';
+
+  html += '<div class="jr-block jr-home-crown">';
+  html += '  <div class="jr-block-title">萝卜王·王冠战</div>';
+  html += '  <div class="jr-crown-mine"><b class="jr-crown-rank">#' + mine.rank + '</b><span class="jr-crown-title">' + esc(mine.crownTitle || crownTitleOf(mine.rank)) + '</span>' +
+    '<span class="jr-dim">王冠值 ' + mine.crownPoints + '</span>' + deltaArrow(num(mine.delta, 0)) +
+    (num(mine.streak, 0) > 1 ? '<span class="jr-crown-streak">' + mine.streak + ' 连冠</span>' : '') + '</div>';
+  html += '  <div class="jr-row"><button class="jr-btn jr-mini" data-rview="crown">查看王冠战榜</button><button class="jr-btn jr-mini" data-rview="forum">进入论坛</button></div>';
+  html += '</div>';
+
+  html += '<div class="jr-block"><div class="jr-block-title">最新一' + esc(lx.unit) + '</div>';
+  html += '  <div class="jr-home-latest"><b>第' + c.no + esc(lx.unit) + ' · ' + esc(c.title) + '</b>' + (c.hiatus ? '<span class="jr-hiatus-badge">' + esc(lx.hiatus) + '</span>' : '') + '</div>';
+  if (c.cliffhanger) html += '  <div class="jr-dim">下' + esc(lx.unit) + '预告：' + esc(c.cliffhanger) + '</div>';
+  html += '  <div class="jr-row"><button class="jr-btn jr-mini" data-act="open-chapter" data-no="' + c.no + '">看本' + esc(lx.unit) + '正文</button><button class="jr-btn jr-mini" data-tab="chapter">看本' + esc(lx.unit) + '反响</button></div>';
+  html += '</div>';
+
+  html += '<div class="jr-block"><div class="jr-block-title">章节列表</div><div class="jr-home-chapters">';
+  st.chapters.slice(0, 12).forEach(ch => {
+    html += '<button class="jr-home-ch' + (ch.no === c.no ? ' active' : '') + '" data-act="open-chapter" data-no="' + ch.no + '"><span>第' + ch.no + esc(lx.unit) + '</span><b>' + esc(ch.title) + '</b></button>';
+  });
+  html += '</div></div>';
+
+  // 粉丝应援榜：本话里按点赞加权（楼主 + 回复）
+  const score = {};
+  radishPosts(c).forEach(p => {
+    score[p.author] = (score[p.author] || 0) + num(p.likes, 0);
+    arr(p.replies).forEach(r => { score[r.author] = (score[r.author] || 0) + num(r.likes, 0) * 2; });
+  });
+  const top = Object.keys(score).sort((a, b) => score[b] - score[a]).slice(0, 5);
+  if (top.length) {
+    html += '<div class="jr-block"><div class="jr-block-title">粉丝应援榜</div><div class="jr-fans">';
+    top.forEach((name, i) => {
+      html += '<div class="jr-fan"><span class="jr-fan-no">' + (i + 1) + '</span><span class="jr-avatar" style="background:' + avatarColor(name) + '">' + avatarOf(name) + '</span><span class="jr-fan-name">@' + esc(name) + '</span><span class="jr-dim">应援值 ' + fmtNum(score[name]) + '</span></div>';
+    });
+    html += '</div></div>';
+  }
+  return html;
+}
+
+// ---------- 萝卜王：王冠战榜 ----------
+function viewCrownBoard(st) {
+  const c = st.chapters[0];
+  const lx = lxOf(st);
+  const board = crownBoard(st, c);
+  const top = board[0];
+  let html = '';
+  html += '<div class="jr-crown-top">';
+  html += '  <div class="jr-crown-crown">👑 本期王冠持有者</div>';
+  if (top) {
+    html += '  <div class="jr-crown-king">' + esc(top.title) + (top.mine ? ' <span class="jr-crown-you">你追的</span>' : '') + '</div>';
+    html += '  <div class="jr-dim">' + esc(top.author) + ' · 王冠值 ' + top.crownPoints + (num(top.streak, 0) > 1 ? ' · ' + top.streak + ' 连冠' : '') + '</div>';
+  }
+  html += '  <div class="jr-dim jr-pad-top">规则：王冠值 = 人气 + 口碑 + 更新稳定度，每' + esc(lx.unit) + '结算一次；#1 金冠 · #2~3 银冠 · #4~10 王冠候补 · #11~20 上榜。</div>';
+  html += '</div>';
+
+  html += '<div class="jr-crown-list">';
+  board.forEach(r => {
+    html += '<div class="jr-crown-row' + (r.mine ? ' mine' : '') + '">';
+    html += '  <span class="jr-crown-no">#' + r.rank + '</span>';
+    html += '  <div class="jr-crown-main"><div class="jr-crown-name">' + esc(r.title) + (r.mine ? ' <span class="jr-crown-you">你追的</span>' : '') + '</div>' +
+      '<div class="jr-crown-sub">' + esc(r.type) + ' · ' + esc(r.author) + '</div></div>';
+    html += '  <div class="jr-crown-right"><b>' + r.crownPoints + '</b><span class="jr-crown-badge">' + esc(r.crownTitle || crownTitleOf(r.rank)) + '</span>' + deltaArrow(num(r.delta, 0)) + '</div>';
+    html += '</div>';
+  });
+  html += '</div>';
+
+  const mine = board.filter(r => r.mine)[0];
+  if (mine && arr(st.rivals).length) {
+    const next = board.filter(r => !r.mine && r.rank === mine.rank - 1)[0];
+    if (next) html += '<div class="jr-crown-tip">距离上一名《' + esc(next.title) + '》还差 ' + Math.max(1, next.crownPoints - mine.crownPoints + 1) + ' 王冠值——多更一' + esc(lx.unit) + '、把读者反响做大就能反超。</div>';
+    else html += '<div class="jr-crown-tip">你追的作品目前排在王冠战榜首，守住金冠！</div>';
+  }
   return html;
 }
 
@@ -1964,6 +2342,7 @@ function viewSettings(st) {
   html += '  <label class="jr-check"><input type="checkbox" data-set="usePreset"' + (settings.usePreset ? ' checked' : '') + '><span>使用当前预设生成（默认用干净上下文，JSON 更稳）</span></label>';
   html += '  <label class="jr-check"><input type="checkbox" data-set="postToChat"' + (settings.postToChat ? ' checked' : '') + '><span>更新时在聊天里留一条公告</span></label>';
   html += '  <label class="jr-check"><input type="checkbox" data-set="compact"' + (settings.compact ? ' checked' : '') + '><span>精简生成（帖子和弹幕更少，省 token，适合回复长度受限的预设）</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="realismCheck"' + (settings.realismCheck ? ' checked' : '') + '><span>活人感质检（检查短帖比例、跑题帖、重复句式等，不达标会在本话页提示）</span></label>';
   html += '</div>';
 
   html += '<div class="jr-block"><div class="jr-block-title">数据</div>';
@@ -2092,7 +2471,7 @@ const PAGES = {
 const TABS = [
   { id: 'chapter', label: '本话', render: viewChapter },
   { id: 'danmaku', label: '弹幕', render: viewDanmaku },
-  { id: 'forum', label: '论坛', render: viewForum },
+  { id: 'forum', label: '论坛', render: viewRadish },
   { id: 'stats', label: '数据', render: viewStats },
   { id: 'settings', label: '设置', render: viewSettings },
 ];
@@ -2113,6 +2492,14 @@ function onRootClick(e) {
   const tabBtn = e.target.closest('[data-tab]');
   if (tabBtn && root.contains(tabBtn)) {
     ui.tab = tabBtn.getAttribute('data-tab');
+    render();
+    return;
+  }
+
+  const rviewBtn = e.target.closest('[data-rview]');
+  if (rviewBtn && root.contains(rviewBtn)) {
+    ui.radishView = rviewBtn.getAttribute('data-rview') || 'forum';
+    if (ui.tab !== 'forum') ui.tab = 'forum';
     render();
     return;
   }
@@ -2156,6 +2543,10 @@ function onRootClick(e) {
   } else if (act === 'play-dm') {
     const c = currentChapter(state);
     playDanmaku(c ? c.danmaku : []);
+  } else if (act === 'open-chapter') {
+    ui.viewNo = num(el.getAttribute('data-no'), null);
+    ui.tab = 'chapter';
+    render();
   } else if (act === 'go-latest') {
     ui.viewNo = null;
     render();

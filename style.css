@@ -421,3 +421,74 @@
 #jump-reader-hub-v2 .jr-profile-card { background: #fbf6ea; border: 1px solid #e6dcc4; border-radius: 8px; padding: 8px 10px; }
 #jump-reader-hub-v2 .jr-prof-line { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 13px; margin-bottom: 4px; }
 #jump-reader-hub-v2 .jr-prof-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
+
+/* ---------- v2.1.3 萝卜王子导航 / 作品主页 / 王冠战榜 / 活人感质检 ---------- */
+#jump-reader-hub-v2 .jr-radish-nav { display: flex; gap: 4px; margin: 0 0 8px; border-bottom: 1px solid #e2dac8; padding-bottom: 6px; }
+#jump-reader-hub-v2 .jr-rnav {
+  border: 1px solid #d8d2c4; background: #fff; color: #4a463c; border-radius: 999px;
+  padding: 2px 12px; font-size: 12px; font-family: inherit; cursor: pointer; line-height: 1.6;
+}
+#jump-reader-hub-v2 .jr-rnav.active { background: #ff6a00; color: #fff; border-color: #d95a00; font-weight: 700; }
+
+#jump-reader-hub-v2 .jr-home { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 8px; }
+#jump-reader-hub-v2 .jr-home-cover {
+  flex: 0 0 64px; width: 64px; height: 86px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(135deg, #ff8a3d, #e60012); color: #fff; font-size: 30px; font-weight: 800;
+  box-shadow: 0 2px 6px rgba(230, 0, 18, .25);
+}
+#jump-reader-hub-v2 .jr-home-info { flex: 1 1 auto; min-width: 0; }
+#jump-reader-hub-v2 .jr-home-title { margin: 0 0 2px; font-size: 16px; line-height: 1.3; color: #2b2a26; }
+#jump-reader-hub-v2 .jr-home-author { font-size: 12px; color: #6b665b; margin-bottom: 4px; }
+#jump-reader-hub-v2 .jr-home-stats { display: flex; gap: 6px; margin: 6px 0 8px; }
+#jump-reader-hub-v2 .jr-home-stats > div {
+  flex: 1 1 0; text-align: center; background: #fff; border: 1px solid #e2dac8; border-radius: 8px; padding: 5px 2px;
+}
+#jump-reader-hub-v2 .jr-home-stats b { display: block; font-size: 14px; color: #e60012; line-height: 1.3; }
+#jump-reader-hub-v2 .jr-home-stats span { font-size: 10px; color: #8a8478; }
+#jump-reader-hub-v2 .jr-home-desc { margin: 0; font-size: 12px; line-height: 1.65; color: #3d3a33; }
+#jump-reader-hub-v2 .jr-home-crown { background: #fff8e6; border-color: #f0d48a; }
+#jump-reader-hub-v2 .jr-crown-mine { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; font-size: 12px; }
+#jump-reader-hub-v2 .jr-crown-rank { font-size: 18px; color: #d48806; }
+#jump-reader-hub-v2 .jr-crown-title, #jump-reader-hub-v2 .jr-crown-badge {
+  font-size: 10px; color: #8a6d1f; background: #fdf1c8; border: 1px solid #ecd58f; border-radius: 999px; padding: 0 6px; line-height: 16px; white-space: nowrap;
+}
+#jump-reader-hub-v2 .jr-crown-streak { font-size: 10px; color: #fff; background: #e60012; border-radius: 999px; padding: 0 6px; line-height: 16px; }
+#jump-reader-hub-v2 .jr-home-latest { font-size: 13px; margin-bottom: 4px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+#jump-reader-hub-v2 .jr-home-chapters { display: flex; flex-direction: column; gap: 4px; }
+#jump-reader-hub-v2 .jr-home-ch {
+  display: flex; align-items: baseline; gap: 8px; text-align: left; border: 1px solid #e6dcc4; background: #fff;
+  border-radius: 6px; padding: 4px 8px; font-family: inherit; font-size: 12px; cursor: pointer; color: #3d3a33;
+}
+#jump-reader-hub-v2 .jr-home-ch span { flex: 0 0 auto; color: #ff6a00; font-size: 11px; }
+#jump-reader-hub-v2 .jr-home-ch b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#jump-reader-hub-v2 .jr-home-ch.active { border-color: #ff6a00; background: #fff5ec; }
+#jump-reader-hub-v2 .jr-fans { display: flex; flex-direction: column; gap: 4px; }
+#jump-reader-hub-v2 .jr-fan { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+#jump-reader-hub-v2 .jr-fan-no { width: 16px; text-align: center; font-weight: 700; color: #d48806; }
+#jump-reader-hub-v2 .jr-fan-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+#jump-reader-hub-v2 .jr-crown-top { background: linear-gradient(135deg, #fff8e6, #fdf1c8); border: 1px solid #f0d48a; border-radius: 8px; padding: 8px 10px; margin-bottom: 8px; }
+#jump-reader-hub-v2 .jr-crown-crown { font-size: 11px; color: #8a6d1f; letter-spacing: .5px; }
+#jump-reader-hub-v2 .jr-crown-king { font-size: 15px; font-weight: 800; color: #2b2a26; margin: 2px 0; }
+#jump-reader-hub-v2 .jr-crown-you { font-size: 10px; color: #fff; background: #e60012; border-radius: 999px; padding: 0 5px; line-height: 16px; vertical-align: middle; white-space: nowrap; }
+#jump-reader-hub-v2 .jr-crown-list { display: flex; flex-direction: column; gap: 4px; }
+#jump-reader-hub-v2 .jr-crown-row {
+  display: flex; align-items: center; gap: 8px; background: #fff; border: 1px solid #e2dac8; border-radius: 8px; padding: 5px 8px;
+}
+#jump-reader-hub-v2 .jr-crown-row.mine { border-color: #ff6a00; background: #fff5ec; box-shadow: 0 0 0 1px rgba(255, 106, 0, .2); }
+#jump-reader-hub-v2 .jr-crown-no { flex: 0 0 30px; font-weight: 800; font-size: 13px; color: #8a6d1f; text-align: center; }
+#jump-reader-hub-v2 .jr-crown-main { flex: 1 1 auto; min-width: 0; }
+#jump-reader-hub-v2 .jr-crown-name { font-size: 12px; font-weight: 600; color: #2b2a26; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#jump-reader-hub-v2 .jr-crown-sub { font-size: 10px; color: #8a8478; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#jump-reader-hub-v2 .jr-crown-right { flex: 0 0 auto; display: flex; align-items: center; gap: 4px; font-size: 12px; }
+#jump-reader-hub-v2 .jr-crown-right b { color: #e60012; }
+#jump-reader-hub-v2 .jr-delta { font-size: 10px; white-space: nowrap; }
+#jump-reader-hub-v2 .jr-delta.up { color: #0a7a4b; }
+#jump-reader-hub-v2 .jr-delta.down { color: #c0392b; }
+#jump-reader-hub-v2 .jr-delta.flat { color: #a39d90; }
+#jump-reader-hub-v2 .jr-crown-tip { margin-top: 8px; font-size: 12px; color: #6b5a2a; background: #fbf6ea; border: 1px dashed #e0cf9f; border-radius: 6px; padding: 5px 8px; }
+
+#jump-reader-hub-v2 .jr-qa { background: #f4f8fb; border: 1px solid #cfe0ee; border-radius: 8px; padding: 6px 9px; margin-top: 8px; font-size: 12px; color: #2c4a63; }
+#jump-reader-hub-v2 .jr-qa-title { font-weight: 700; margin-bottom: 2px; }
+#jump-reader-hub-v2 .jr-qa ul { margin: 2px 0 4px; padding-left: 18px; }
+#jump-reader-hub-v2 .jr-qa li { line-height: 1.55; }
