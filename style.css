@@ -402,3 +402,22 @@
 #jump-reader-hub-v2 .jr-pf-switch { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: #3d3a33; cursor: pointer; white-space: nowrap; }
 #jump-reader-hub-v2 .jr-pf-switch input { margin: 0; }
 #jump-reader-hub-v2 .jr-code-wrap { display: block; white-space: pre-wrap; word-break: break-word; font-size: 10px; line-height: 1.45; background: #f6f1e4; border: 1px solid #e2dac8; border-radius: 6px; padding: 5px 6px; margin-top: 3px; color: #4a463c; }
+
+/* ---------- v2.1.2 作品设定向导 / 萝卜王论坛头部 / 设定卡片 ---------- */
+#jump-reader-modal .jr-setup { width: 480px; }
+#jump-reader-modal .jr-setup-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
+#jump-reader-modal .jr-setup-chip {
+  border: 1px solid #b9b2a0; background: #fff; color: #3d3a33; border-radius: 999px;
+  padding: 3px 10px; font-size: 12px; font-family: inherit; cursor: pointer; line-height: 1.5;
+}
+#jump-reader-modal .jr-setup-chip.active { background: #e60012; color: #fff; border-color: #a8000d; font-weight: 700; }
+#jump-reader-modal .jr-setup-plat {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: #3d3a33;
+  border: 1px solid #d8d2c4; border-radius: 6px; padding: 3px 8px; background: #fff; cursor: pointer;
+}
+#jump-reader-modal .jr-setup-plat input { margin: 0; }
+#jump-reader-hub-v2 .jr-forum-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 2px 0 8px; font-size: 13px; }
+#jump-reader-hub-v2 .jr-forum-head b { font-size: 15px; color: #ff6a00; letter-spacing: .5px; }
+#jump-reader-hub-v2 .jr-profile-card { background: #fbf6ea; border: 1px solid #e6dcc4; border-radius: 8px; padding: 8px 10px; }
+#jump-reader-hub-v2 .jr-prof-line { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 13px; margin-bottom: 4px; }
+#jump-reader-hub-v2 .jr-prof-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 4px; }
