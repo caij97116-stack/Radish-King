@@ -255,6 +255,7 @@ const DEFAULT_SETTINGS = {
   platformLang: { lofter: 'zh', x: 'zh', ao3: 'zh', pixiv: 'zh' },
   imageGen: {
     enabled: false,
+    mode: 'on-demand',           // v2.8.0：生图方式 —— 'batch' 批量（更新一话自动全生成）/ 'on-demand' 按需（卡片点按钮才生成，省 API）
     apiType: 'openai',           // OpenAI 兼容：POST {baseUrl}/images/generations
     baseUrl: '',
     model: '',
@@ -280,6 +281,7 @@ function normPlatformLang(v) {
   return (v === 'mix' || v === 'other') ? v : 'zh';
 }
 function normImageGenCount(cfg) {
+  cfg.mode = cfg.mode === 'batch' ? 'batch' : 'on-demand';   // v2.8.0：生图方式归一化（默认按需）
   cfg.countMode = cfg.countMode === 'fixed' ? 'fixed' : 'random';
   cfg.fixedCount = clamp(Math.round(num(cfg.fixedCount, 3)) || 3, 1, 20);
   cfg.randomMin = clamp(Math.round(num(cfg.randomMin, 2)) || 2, 1, 20);
@@ -570,6 +572,31 @@ function buildImagePrompt(imagePrompt, cfg) {
     .replace(/^\s*,\s*|\s*,\s*$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+}
+
+// 从生图接口返回里尽力挖出图片：兼容 b64_json / url / b64 / images[] / output[]，以及 data 是对象的情况。
+// 不同 OpenAI 兼容中转站的返回字段不一样，这里尽量多认几种，避免「请求已扣费、却解析不出图」。
+function pickImageSrc(j) {
+  if (!j || typeof j !== 'object') return '';
+  function grab(o) {
+    if (!o || typeof o !== 'object') return '';
+    if (o.b64_json) return 'data:image/png;base64,' + o.b64_json;
+    if (o.b64) return 'data:image/png;base64,' + o.b64;
+    if (o.url) return o.url;
+    return '';
+  }
+  function scan(v) {
+    if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) { const s = grab(v[i]); if (s) return s; } }
+    else { const s = grab(v); if (s) return s; }
+    return '';
+  }
+  let s = scan(j.data);
+  if (s) return s;
+  s = scan(j.images);
+  if (s) return s;
+  s = scan(j.output);
+  if (s) return s;
+  return '';
 }
 
 function saveSettings() {
@@ -3065,8 +3092,17 @@ function findMediaItem(c, platform, id) {
   return chapterPlatformItems(c, platform).filter(it => it.id === id)[0] || null;
 }
 function artHTML(c, platform, item) {
-  if (!item || !item.imageData) return '';
-  return '<div class="jr-art jr-art-imgwrap" data-item-id="' + esc(item.id) + '"><img class="jr-art-img" data-act="open-img" data-src="' + esc(item.imageData) + '" src="' + esc(item.imageData) + '" alt="' + (platform === 'lofter' ? '同人图' : '配图') + '"></div>';
+  if (!item) return '';
+  if (item.imageData) {
+    return '<div class="jr-art jr-art-imgwrap" data-item-id="' + esc(item.id) + '"><img class="jr-art-img" data-act="open-img" data-src="' + esc(item.imageData) + '" src="' + esc(item.imageData) + '" alt="' + (platform === 'lofter' ? '同人图' : '配图') + '"></div>';
+  }
+  // v2.8.0 按需模式：有画面标签、还没生成图、且已启用生图 → 显示「生成配图」按钮，点一下才调接口（省 API）
+  const ig = settings.imageGen || {};
+  const onDemand = ig.mode !== 'batch';   // 默认按需；老数据没有 mode 字段也按需
+  if (onDemand && ig.enabled && item.imagePrompt) {
+    return '<div class="jr-art jr-art-genwrap"><button class="jr-btn jr-mini jr-gen-img" data-act="gen-image" data-pf="' + esc(platform) + '" data-id="' + esc(item.id) + '" data-no="' + (c && c.no ? esc(c.no) : '') + '">🖼 生成配图</button></div>';
+  }
+  return '';
 }
 
 // 更新一话时：如果启用了生图 API，就把本话所有带 imagePrompt 的配图一次性批量生成好（不点按钮、不等打开窗口）
@@ -3102,16 +3138,44 @@ function pickChapterImageItems(items, cfg) {
   }
   return pool.slice(0, want);
 }
+// 单张生图（批量 / 按需共用）：POST {baseUrl}/images/generations。成功返回图片地址（data URL 或 http url），失败抛错。
+async function generateOneImage(item, cfg) {
+  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('还没有填写接口地址（Base URL）');
+  const apiKey = loadImageKey();
+  const prompt = buildImagePrompt(item.imagePrompt, cfg);
+  const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024', response_format: 'b64_json' };
+  const neg = str(cfg.negative, '');
+  if (neg) body.negative_prompt = neg;   // v2.8.0：负面提示词生效（中转 / SD 类接口支持；OpenAI 官方会忽略该字段）
+  const res = await fetch(base + '/images/generations', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
+    throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+  }
+  const j = await res.json();
+  const src = pickImageSrc(j);
+  if (!src) throw new Error('接口没有返回可识别的图片数据（b64_json / url / b64 / images[] / output[]）');
+  item.imageData = src;
+  item.imagePromptUsed = prompt;
+  item.imageAt = Date.now();
+  return src;
+}
+
 async function generateChapterImages(st, c) {
   const cfg = settings.imageGen || {};
   if (!cfg.enabled) return;
+  if (cfg.mode !== 'batch') return;   // v2.8.0：默认按需，只有选「批量生成」才在更新一话时自动生图
   const allItems = chapterImageItems(c);
   if (!allItems.length) return;
   const items = pickChapterImageItems(allItems, cfg);
   if (!items.length) return;
   const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
   if (!base) { notify('warning', '图片生成：还没有填写接口地址（Base URL），本话配图已跳过'); return; }
-  const apiKey = loadImageKey();
   stopBusyTicker();
   let ok = 0, fail = 0, lastErr = '';
   for (let i = 0; i < items.length; i++) {
@@ -3119,27 +3183,8 @@ async function generateChapterImages(st, c) {
     ui.busyText = '正在生成配图 ' + (i + 1) + '/' + items.length + '…';
     const bt = root && root.querySelector('#jr-busy-text');
     if (bt) bt.textContent = ui.busyText;
-    const prompt = buildImagePrompt(it.item.imagePrompt, cfg);
     try {
-      const res = await fetch(base + '/images/generations', {
-        method: 'POST',
-        headers: Object.assign({ 'Content-Type': 'application/json' }, apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
-        body: JSON.stringify({ model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024', response_format: 'b64_json' }),
-      });
-      if (!res.ok) {
-        let msg = '';
-        try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-        throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
-      }
-      const j = await res.json();
-      const d = j && j.data && j.data[0];
-      let src = '';
-      if (d && d.b64_json) src = 'data:image/png;base64,' + d.b64_json;
-      else if (d && d.url) src = d.url;
-      if (!src) throw new Error('接口没有返回图片数据');
-      it.item.imageData = src;
-      it.item.imagePromptUsed = prompt;
-      it.item.imageAt = Date.now();
+      await generateOneImage(it.item, cfg);
       ok += 1;
       saveState(st);
     } catch (err) {
@@ -3149,6 +3194,36 @@ async function generateChapterImages(st, c) {
   }
   if (ok) notify('success', '本话配图已生成 ' + ok + ' 张');
   if (fail) notify('warning', '有 ' + fail + ' 张配图生成失败：' + String(lastErr).slice(0, 100));
+}
+
+// 按需模式：点卡片上的「生成配图」按钮，只生成这一张
+async function genImageByClick(pf, id, no) {
+  const st = loadState() || state;
+  const chapters = arr(st.chapters);
+  const c = (no ? chapters.filter(x => x.no === no)[0] : null) || currentChapter(st);
+  const item = findMediaItem(c, pf, id);
+  if (!item) { notify('warning', '找不到这条内容'); return; }
+  if (!item.imagePrompt) { notify('warning', '这条内容没有配图标签'); return; }
+  const cfg = settings.imageGen || {};
+  if (!cfg.enabled) { notify('warning', '还没有启用图片生成（设置 → 平台管理 → 图片生成 API）'); return; }
+  if (item.imageData) return;   // 已生成过，防重复点击
+  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
+  if (!base) { notify('warning', '图片生成：还没有填写接口地址（Base URL）'); return; }
+  stopBusyTicker();
+  ui.busyText = '正在生成配图…';
+  const bt = root && root.querySelector('#jr-busy-text');
+  if (bt) bt.textContent = ui.busyText;
+  try {
+    await generateOneImage(item, cfg);
+    saveState(st);
+    state = st;
+    notify('success', '配图已生成');
+  } catch (err) {
+    notify('warning', '配图生成失败：' + String((err && err.message) || err).slice(0, 100));
+  } finally {
+    startBusyTicker();
+    render();
+  }
 }
 
 let lightboxEl = null;
@@ -3682,8 +3757,15 @@ function viewPlatforms() {
   // 5) 图片生成 API
   html += '<div class="jr-block">';
   html += '  <div class="jr-block-title">图片生成 API（可选）</div>';
-  html += '  <p class="jr-dim">给同人图 / 插画类内容配一个生图接口：OpenAI 兼容格式（<code>POST {接口地址}/images/generations</code>）。不配置也能正常用，卡片只显示文字；启用后，每次更新一话时会按下面设置的张数，把本话带画面标签的配图<b>一起批量生成</b>并缓存，打开平台窗口时直接显示图片（不需要逐张点按钮）。</p>';
+  html += '  <p class="jr-dim">给同人图 / 插画类内容配一个生图接口：OpenAI 兼容格式（<code>POST {接口地址}/images/generations</code>）。不配置也能正常用，卡片只显示文字。</p>';
   html += '  <label class="jr-check"><input type="checkbox" data-set="imageGen.enabled"' + (ig.enabled ? ' checked' : '') + '><span>启用图片生成</span></label>';
+
+  // v2.8.0：生图方式 —— 批量 / 按需（二选一）
+  html += '  <div class="jr-imgmode">';
+  html += '    <div class="jr-imgmode-title">生图方式（二选一）</div>';
+  html += '    <label class="jr-check"><input type="radio" name="jr-img-mode" data-set="imageGen.mode" value="on-demand"' + (igc.mode !== 'batch' ? ' checked' : '') + '><span>按需生成（默认，省 API）：更新一话<b>不自动生图</b>，带配图的卡片上有个「生成配图」小按钮，点一下才生成这一张</span></label>';
+  html += '    <label class="jr-check"><input type="radio" name="jr-img-mode" data-set="imageGen.mode" value="batch"' + (igc.mode === 'batch' ? ' checked' : '') + '><span>批量生成（原行为）：更新一话时按下面设置的张数，把本话带画面标签的配图一次性生成并缓存，打开窗口直接显示</span></label>';
+  html += '  </div>';
 
   // v2.7.0：每话生图数量 —— 固定张数 / 随机范围（二选一）
   html += '  <div class="jr-imgcount">';
@@ -3811,6 +3893,8 @@ function onRootClick(e) {
   } else if (act === 'play-dm') {
     const c = currentChapter(state);
     playDanmaku(c ? c.danmaku : []);
+  } else if (act === 'gen-image') {
+    genImageByClick(el.getAttribute('data-pf') || '', el.getAttribute('data-id') || '', num(el.getAttribute('data-no'), null));
   } else if (act === 'toggle-zh' || act === 'jump-link' || act === 'open-img' || act === 'lock-yes' || act === 'lock-no' || act === 'lock-brute' || act === 'lock-submit' || act === 'open-author') {
     runPfAction(act, el);
   } else if (act === 'open-pfwin') {
