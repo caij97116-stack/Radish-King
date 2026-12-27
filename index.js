@@ -3900,22 +3900,38 @@ function viewPixiv(st, c) {
 }
 
 // ---------- 漫画（漫画生图板块）视图 ----------
+function mangaSelectOptions(map, cur) {
+  return Object.keys(map).map(k => '<option value="' + k + '"' + (cur === k ? ' selected' : '') + '>' + esc(map[k]) + '</option>').join('');
+}
+
 function viewManga(st, c) {
   c = c || currentChapter(st);
   if (!c) return emptyHTML();
   const mg = settings.manga || {};
   const manga = c.manga;
+  const pages = manga && arr(manga.pages);
+  const hasManga = !!(pages && pages.length);
   let html = '';
   html += '<div class="jr-manga-wrap">';
+
+  // 引导 / 设置卡片：画风 / 配色 / 生成时机 / 页数 + 生成按钮
   html += '  <div class="jr-manga-setup">';
-  html += '    <div class="jr-manga-setup-title">漫画生图</div>';
-  html += '    <p class="jr-dim">画风：' + esc(MANGA_STYLES[mg.style] || mg.style) + ' · 配色：' + esc(MANGA_PALETTES[mg.palette] || mg.palette) + ' · 生成时机：' + esc(MANGA_TIMINGS[mg.timing] || mg.timing) + ' · 每话 ' + (mg.pages || 4) + ' 页</p>';
-  html += '    <div class="jr-row jr-pf-openrow"><button class="jr-btn jr-mini" data-act="gen-manga" data-no="' + esc(c.no) + '">' + (manga && arr(manga.pages).length ? '重新生成漫画' : '生成漫画') + '</button></div>';
+  html += '    <div class="jr-manga-setup-title">' + (hasManga ? '漫画 · 第 ' + esc(c.no) + lxOf(st).unit : '开始创作漫画') + '</div>';
+  if (!hasManga) {
+    html += '    <p class="jr-dim">选好画风、配色与生成时机，点「生成漫画」，把本' + esc(lxOf(st).unit) + '剧情变成分镜漫画页。</p>';
+  }
+  html += '    <div class="jr-row jr-manga-fields">';
+  html += '      <label class="jr-field"><span>画风</span><select class="jr-select" data-set="manga.style">' + mangaSelectOptions(MANGA_STYLES, mg.style) + '</select></label>';
+  html += '      <label class="jr-field"><span>配色</span><select class="jr-select" data-set="manga.palette">' + mangaSelectOptions(MANGA_PALETTES, mg.palette) + '</select></label>';
+  html += '      <label class="jr-field"><span>生成时机</span><select class="jr-select" data-set="manga.timing">' + mangaSelectOptions(MANGA_TIMINGS, mg.timing) + '</select></label>';
+  html += '      <label class="jr-field"><span>页数</span><input class="jr-input" type="number" min="1" max="10" step="1" data-set="manga.pages" value="' + (mg.pages || 4) + '"></label>';
+  html += '    </div>';
+  html += '    <div class="jr-row jr-pf-openrow"><button class="jr-btn jr-mini" data-act="gen-manga" data-no="' + esc(c.no) + '">' + (hasManga ? '重新生成漫画' : '🖌️ 生成漫画') + '</button>' + (hasManga ? '<span class="jr-dim jr-manga-count">已生成 ' + pages.length + ' 页</span>' : '') + '</div>';
   html += '  </div>';
 
-  const pages = manga && arr(manga.pages);
-  if (pages && pages.length) {
-    html += '  <div class="jr-manga-pages">';
+  // 阅读区：竖向滚动浏览漫画页（第一页即封面）
+  if (hasManga) {
+    html += '  <div class="jr-manga-reader">';
     pages.forEach(pg => {
       if (pg.imageData) {
         html += '    <figure class="jr-manga-page"><img class="jr-art-img" data-act="open-img" data-src="' + esc(pg.imageData) + '" src="' + esc(pg.imageData) + '" alt="第 ' + esc(pg.no) + ' 页"><figcaption class="jr-manga-page-no">第 ' + esc(pg.no) + ' 页</figcaption></figure>';
@@ -3925,7 +3941,7 @@ function viewManga(st, c) {
     });
     html += '  </div>';
   } else {
-    html += '  <div class="jr-manga-placeholder">🖌️ 还没有漫画页——点上面的「生成漫画」，把本' + esc(lxOf(st).unit) + '剧情浓缩成分镜漫画。</div>';
+    html += '  <div class="jr-manga-placeholder">🖌️ 还没有漫画页——选好上面的设置后点「生成漫画」。</div>';
   }
   html += '</div>';
   return html;
