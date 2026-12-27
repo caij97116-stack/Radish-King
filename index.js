@@ -1171,19 +1171,20 @@ const LLM_SYSTEM = '你是「读者反响」插件的独立内容生成器，专
   '你只根据下面这条任务提示词生成对应内容；禁止输出旁白、角色内心独白、作者口吻，或任何预设设定残留。\n' +
   '只输出任务要求的结构化内容（通常是合法 JSON），不要 markdown 代码块，不要解释，不要任何多余文字。';
 
-async function callLLM(prompt) {
+async function callLLM(prompt, jsonSchema) {
   // v2.9.0：自定义 API 模式（用自己的 OpenAI 兼容接口生成，不跟随酒馆当前连接）
   if (settings.llm && settings.llm.source === 'custom') {
-    return callCustomLLM(prompt);
+    return callCustomLLM(prompt, jsonSchema);
   }
   const ctx = getCtx();
   if (!ctx) throw new Error('当前环境不支持 AI 生成，请确认酒馆版本');
   const sys = LLM_SYSTEM;
+  const schemaOpt = jsonSchema ? { jsonSchema } : {};
 
   // 「使用当前预设生成」：把任务连同隔离指令作为安静提示交给当前预设（尽量隔离预设角色设定）
   if (settings.usePreset && typeof ctx.generateQuietPrompt === 'function') {
     try {
-      const r = await ctx.generateQuietPrompt({ quietPrompt: LLM_SYSTEM + '\n\n任务：\n' + prompt, quietToLoud: false });
+      const r = await ctx.generateQuietPrompt(Object.assign({ quietPrompt: LLM_SYSTEM + '\n\n任务：\n' + prompt, quietToLoud: false }, schemaOpt));
       const txt = asText(r);
       if (txt) return txt;
     } catch (e) {
@@ -1194,7 +1195,7 @@ async function callLLM(prompt) {
   // 默认：干净上下文（不带聊天记录），JSON 更稳
   if (typeof ctx.generateRaw === 'function') {
     try {
-      const r = await ctx.generateRaw({ systemPrompt: sys, prompt: prompt });
+      const r = await ctx.generateRaw(Object.assign({ systemPrompt: sys, prompt: prompt }, schemaOpt));
       const txt = asText(r);
       if (txt) return txt;
     } catch (e) {
@@ -1203,7 +1204,7 @@ async function callLLM(prompt) {
   }
 
   if (typeof ctx.generateQuietPrompt === 'function') {
-    const r = await ctx.generateQuietPrompt({ quietPrompt: LLM_SYSTEM + '\n\n任务：\n' + prompt, quietToLoud: false });
+    const r = await ctx.generateQuietPrompt(Object.assign({ quietPrompt: LLM_SYSTEM + '\n\n任务：\n' + prompt, quietToLoud: false }, schemaOpt));
     const txt = asText(r);
     if (txt) return txt;
   }
@@ -1211,7 +1212,7 @@ async function callLLM(prompt) {
 }
 
 // 自定义 API 生成：POST {baseUrl}/chat/completions（OpenAI 兼容），带 system + user 提示词
-async function callCustomLLM(prompt) {
+async function callCustomLLM(prompt, jsonSchema) {
   const cfg = settings.llm || {};
   const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
   if (!base) throw new Error('自定义 API：还没有填写接口地址（Base URL）');
@@ -1219,17 +1220,19 @@ async function callCustomLLM(prompt) {
   const model = str(cfg.model, '');
   if (!model) throw new Error('自定义 API：还没有选择模型（可点「拉取模型」）');
   const sys = LLM_SYSTEM;
+  const reqBody = {
+    model: model,
+    messages: [
+      { role: 'system', content: sys },
+      { role: 'user', content: prompt },
+    ],
+    temperature: 0.8,
+  };
+  if (jsonSchema) reqBody.response_format = { type: 'json_object' };
   const res = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: Object.assign({ 'Content-Type': 'application/json' }, key ? { Authorization: 'Bearer ' + key } : {}),
-    body: JSON.stringify({
-      model: model,
-      messages: [
-        { role: 'system', content: sys },
-        { role: 'user', content: prompt },
-      ],
-      temperature: 0.8,
-    }),
+    body: JSON.stringify(reqBody),
   });
   if (!res.ok) {
     let msg = '';
@@ -3303,7 +3306,7 @@ async function generateOneImage(item, cfg) {
   if (!base) throw new Error('还没有填写接口地址（Base URL）');
   const apiKey = loadImageKey();
   const prompt = buildImagePrompt(item.imagePrompt, cfg);
-  const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024', response_format: 'b64_json' };
+  const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024' };
   const neg = str(cfg.negative, '');
   if (neg) body.negative_prompt = neg;   // v2.8.0：负面提示词生效（中转 / SD 类接口支持；OpenAI 官方会忽略该字段）
   const res = await fetch(base + '/images/generations', {
@@ -3382,6 +3385,41 @@ function mangaStyleTags(mg, st) {
   return d ? d.prompt : 'manga style';
 }
 
+// 分镜脚本的结构化输出 schema：让文本 AI 稳定返回合法 JSON（不支持结构化输出的模型会回退到普通生成）
+const MANGA_STORYBOARD_SCHEMA = {
+  name: 'MangaStoryboard',
+  description: '漫画分镜脚本：人物定妆 + 分页分格',
+  schema: {
+    type: 'object',
+    properties: {
+      characters: { type: 'string', description: '主要角色外貌描述（脸型、发型发色、瞳色、体型、常服、配饰）' },
+      pages: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            panels: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  shot: { type: 'string', description: '景别 + 角度，如「全景 / 特写 / 仰视」' },
+                  content: { type: 'string', description: '画面内容（中文，写清人物、动作、场景、站位朝向）' },
+                  dialogue: { type: 'string', description: '对白 / 旁白 / 拟声词，没有留空字符串' },
+                  mood: { type: 'string', enum: ['normal', 'suspense', 'warm', 'memory', 'battle'], description: '氛围' },
+                },
+                required: ['shot', 'content', 'dialogue', 'mood'],
+              },
+            },
+          },
+          required: ['panels'],
+        },
+      },
+    },
+    required: ['characters', 'pages'],
+  },
+};
+
 // 生成分镜脚本的提示词（文本 AI）
 function mangaStoryboardPrompt(st, chapter) {
   const mg = settings.manga || {};
@@ -3453,7 +3491,7 @@ async function generateMangaPage(page, cfg, mg, st, characters) {
   if (!base) throw new Error('还没有填写接口地址（Base URL）');
   const apiKey = loadImageKey();
   const prompt = mangaPagePrompt(page, mg, st, characters);
-  const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: '1024x1536', response_format: 'b64_json' };
+  const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: '1024x1536' };
   const neg = str(cfg.negative, '');
   if (neg) body.negative_prompt = neg;
   const res = await fetch(base + '/images/generations', {
@@ -3498,8 +3536,16 @@ async function generateChapterManga(st, chapter, force) {
   stopBusyTicker();
   try {
     setBusy('正在生成分镜脚本…');
-    const raw = await callLLM(mangaStoryboardPrompt(st, chapter));
-    const sb = parseMangaStoryboard(raw);
+    let raw, sb;
+    try {
+      raw = await callLLM(mangaStoryboardPrompt(st, chapter), MANGA_STORYBOARD_SCHEMA);
+      sb = parseMangaStoryboard(raw);
+      if (!sb.pages.length) throw new Error('empty');
+    } catch (e) {
+      console.warn('[读者反响] 分镜脚本结构化输出失败，改用普通生成', e);
+      raw = await callLLM(mangaStoryboardPrompt(st, chapter));
+      sb = parseMangaStoryboard(raw);
+    }
     if (!sb.pages.length) throw new Error('分镜脚本解析失败（没有有效的分镜页）');
     const characters = sb.characters || '';
 
