@@ -904,6 +904,41 @@ function collectContext(maxChars) {
   return out;
 }
 
+// 读取角色卡 / 世界书里的角色外貌与服装设定，供漫画分镜忠实还原人物形象（漫画是作品本体，可用完整设定）
+function collectCharacterInfo() {
+  const out = [];
+  try {
+    const ctx = getCtx();
+    if (!ctx) return '';
+    const chars = ctx.characters || [];
+    (Array.isArray(chars) ? chars : []).forEach(ch => {
+      if (!ch || typeof ch !== 'object') return;
+      const name = str(ch.name, '');
+      const bits = [];
+      const desc = str(ch.description, '');
+      const pers = str(ch.personality, '');
+      const scenario = str(ch.scenario, '');
+      if (desc) bits.push('外貌/设定：' + desc.slice(0, 400));
+      if (pers) bits.push('性格：' + pers.slice(0, 200));
+      if (scenario) bits.push('背景：' + scenario.slice(0, 200));
+      if (bits.length) out.push('【角色 · ' + (name || '未命名') + '】' + bits.join('；'));
+    });
+    const wi = ctx.worldInfo || [];
+    (Array.isArray(wi) ? wi : []).forEach(e => {
+      if (!e || typeof e !== 'object') return;
+      const keys = str(e.keys || e.key || '', '');
+      const content = str(e.content, '');
+      if (!content) return;
+      if (/外貌|形象|长相|发型|发色|瞳色|眼睛|服装|穿着|衣着|头发|身高|体型|造型|样貌|打扮|appearance|outfit|look|hair|eye/i.test(keys + ' ' + content)) {
+        out.push('【世界书 · ' + (keys || '设定') + '】' + content.slice(0, 300));
+      }
+    });
+  } catch (e) {
+    console.warn('[读者反响] 读取角色设定失败', e);
+  }
+  return out.join('\n');
+}
+
 // ============================================================
 // 提示词
 // ============================================================
@@ -1661,6 +1696,8 @@ function normalizeChapter(data, no, opt) {
     no: no,
     title: str(opt.titleHint, '') || str(src.title, opt.hiatus ? wt.hiatus + '公告' : '未命名的一' + wt.unit),
     summary: str(src.summary || src.synopsis, ''),
+    // 剧情正文（更新时从酒馆聊天历史读取），供漫画分镜等需要完整剧情的场景使用
+    plot: str(opt.context || src.plot || src.body, '').slice(0, 2000),
     highlights: arr(src.highlights).map(x => str(x, '')).filter(Boolean).slice(0, 5),
     cliffhanger: str(src.cliffhanger || src.teaser, ''),
     editorNote: str(src.editor_note || src.editorNote, ''),
@@ -1939,7 +1976,7 @@ async function runUpdate(opt) {
     notify('info', '《' + title + '》第' + no + lx.unit + '开始印刷…');
     const raw = await callLLM(prompt);
     const data = parseJSONLoose(raw);
-    const chapter = normalizeChapter(data, no, Object.assign({}, opt, { profile: profileOf(st), platforms: plats }));
+    const chapter = normalizeChapter(data, no, Object.assign({}, opt, { profile: profileOf(st), platforms: plats, context: context }));
     // 王冠战：连冠（卫冕）与头衔
     const prevCh = st.chapters.filter(c => c.no !== no).sort((a, b) => b.no - a.no)[0];
     if (chapter.stats.rank === 1) {
@@ -3426,8 +3463,10 @@ function mangaStoryboardPrompt(st, chapter) {
   const pages = mg.pages || 4;
   const lx = lxOf(st);
   const title = (chapter && chapter.title) || currentTitle(st);
-  const body = (chapter && (chapter.summary || chapter.title)) || '';
-  return [
+  // 剧情正文优先（chapter.plot 是更新时保存的酒馆聊天正文），没有则退回摘要/标题
+  const body = str((chapter && (chapter.plot || chapter.summary || chapter.title)) || '', '') || '（剧情未提供，请根据标题与往期内容合理创作）';
+  const charInfo = collectCharacterInfo();
+  const lines = [
     '你是漫画分镜师。把下面这一' + lx.unit + '的剧情浓缩成一个漫画分镜脚本。',
     '要求：',
     '· 分成 ' + pages + ' 页，每页 3~6 格，按阅读顺序排列。',
@@ -3436,16 +3475,26 @@ function mangaStoryboardPrompt(st, chapter) {
     '· 场景要具体（如教室、屋顶天台、街道、森林、废墟、海边等），不要只写「某处 / 场景模糊」。',
     '· 同时给出 characters：本作主要角色的外貌描述（脸型、发型发色、瞳色、体型、常服、标志性配饰），这段要能让人物在每一页都保持同一个人。',
     '· 世界观 / 剧情里若有原创道具、能力、生物、场景，要分析其具体特征并写进画面描述（描述不仔细就按剧情上下文合理推断，前后一致）。',
-    '· 外貌 / 服装 / 道具 / 场景若有世界书或剧情的准确描述，优先照用，不要自由发挥改设定。',
+    '· 严格按剧情正文分镜，不要自己另编剧情、不要跳过或篡改剧情走向；正文没写到的内容不要脑补成「已经发生」。',
     '· 只输出 JSON，不要 markdown 代码块，不要解释。',
     '',
     '作品：《' + title + '》',
-    '本' + lx.unit + '剧情：',
+    '本' + lx.unit + '剧情正文：',
     body,
+  ];
+  if (charInfo) {
+    lines.push(
+      '',
+      '【角色与世界观设定（漫画必须忠实还原这些形象，不要随意改动外貌 / 服装 / 造型）】',
+      charInfo,
+    );
+  }
+  lines.push(
     '',
     'JSON 格式（严格按此）：',
     '{"characters":"主要角色外貌描述","pages":[{"panels":[{"shot":"...","content":"...","dialogue":"...","mood":"..."}]}]}',
-  ].join('\n');
+  );
+  return lines.join('\n');
 }
 
 // 解析分镜脚本
