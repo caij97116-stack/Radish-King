@@ -909,6 +909,15 @@
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-placeholder {
   border: 2px dashed #e2cf9c; border-radius: 12px; padding: 34px 18px; text-align: center; color: #a08a52; font-size: 13px; line-height: 1.7; background: #fdfaf2;
 }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-pages { display: flex; flex-direction: column; gap: 14px; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-page { margin: 0; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-page .jr-art-img {
+  width: 100%; max-height: none; border-radius: 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, .12);
+}
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-page-no { text-align: center; font-size: 11px; color: #a08a52; margin-top: 5px; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-page-pending {
+  border: 1px dashed #e2cf9c; border-radius: 8px; padding: 20px 14px; text-align: center; color: #a08a52; background: #fdfaf2;
+}
 
 .jr-pf-openrow { margin-top: 6px; }
 

@@ -50,6 +50,7 @@
  */
 
 import { promptLexicon } from './lexicon.js';
+import { mangaLexicon, mangaPalette } from './manga-lexicon.js';
 
 const VERSION = '2.7.0';
 const MODULE_NAME = 'reader_hub';
@@ -1941,6 +1942,9 @@ async function runUpdate(opt) {
     // 启用了生图 API：本话配图在更新时一次性批量生成（不点按钮、不等打开平台窗口）
     await generateChapterImages(st, chapter);
 
+    // v2.12.0：漫画板块（启用且生成时机=跟随更新时）——更新一话同步生成分镜漫画
+    await generateChapterManga(st, chapter);
+
     if (!opt.auto) ui.viewNo = no;
     ui.error = '';
     ui.board = 'all';
@@ -3300,6 +3304,177 @@ async function generateChapterImages(st, c) {
   if (fail) notify('warning', '有 ' + fail + ' 张配图生成失败：' + String(lastErr).slice(0, 100));
 }
 
+// ============================================================
+// v2.12.0：漫画生图板块 —— 分镜脚本 + 逐页生图
+// ============================================================
+
+// 画风 key：国漫古早 + 古风/仙侠题材 → 自动切「国漫古风」变体；custom 用自定义词
+function mangaStyleKey(mg, st) {
+  mg = mg || settings.manga || {};
+  if (mg.style === 'custom') return 'custom';
+  if (mg.style === 'guomanRetro') {
+    const genres = arr((st && st.profile && st.profile.genres) || []);
+    if (genres.some(g => /古风|仙侠|古装|玄幻|江湖|宫斗|修仙/.test(String(g)))) return 'guomanGufeng';
+  }
+  return mg.style || 'shoujoRetro';
+}
+
+// 画风英文提示词（custom 用用户填的词）
+function mangaStyleTags(mg, st) {
+  const key = mangaStyleKey(mg, st);
+  if (key === 'custom') return str(mg.customStyle, '').trim() || 'manga style';
+  const d = mangaLexicon.artStyles[key];
+  return d ? d.prompt : 'manga style';
+}
+
+// 生成分镜脚本的提示词（文本 AI）
+function mangaStoryboardPrompt(st, chapter) {
+  const mg = settings.manga || {};
+  const pages = mg.pages || 4;
+  const lx = lxOf(st);
+  const title = (chapter && chapter.title) || currentTitle(st);
+  const body = (chapter && (chapter.summary || chapter.title)) || '';
+  return [
+    '你是漫画分镜师。把下面这一' + lx.unit + '的剧情浓缩成一个漫画分镜脚本。',
+    '要求：',
+    '· 分成 ' + pages + ' 页，每页 3~6 格，按阅读顺序排列。',
+    '· 每格给出：shot（景别+角度，如「全景 / 特写 / 仰视」）、content（画面内容，中文，写清人物、动作、场景）、dialogue（对白 / 旁白 / 拟声词，没有就留空字符串）、mood（氛围：normal / suspense / warm / memory / battle；悬疑、紧张、恐怖用 suspense）。',
+    '· 同时给出 characters：本作主要角色的外貌描述（脸型、发型发色、瞳色、体型、常服、标志性配饰），这段要能让人物在每一页都保持同一个人。',
+    '· 只输出 JSON，不要 markdown 代码块，不要解释。',
+    '',
+    '作品：《' + title + '》',
+    '本' + lx.unit + '剧情：',
+    body,
+    '',
+    'JSON 格式（严格按此）：',
+    '{"characters":"主要角色外貌描述","pages":[{"panels":[{"shot":"...","content":"...","dialogue":"...","mood":"..."}]}]}',
+  ].join('\n');
+}
+
+// 解析分镜脚本
+function parseMangaStoryboard(raw) {
+  const data = parseJSONLoose(raw);
+  const pages = arr(data && data.pages).map((pg, i) => ({
+    no: i + 1,
+    panels: arr(pg && pg.panels).map((pn, j) => ({
+      no: j + 1,
+      shot: str(pn && pn.shot, '全景'),
+      content: str(pn && pn.content, ''),
+      dialogue: str(pn && pn.dialogue, ''),
+      mood: str(pn && pn.mood, 'normal'),
+    })),
+  })).filter(pg => pg.panels.length);
+  return { characters: str(data && data.characters, ''), pages: pages };
+}
+
+// 每页生图提示词：画风 + 配色 + 多格分镜 + 人物一致性 + 每格画面 + 氛围滤镜
+function mangaPagePrompt(page, mg, st, characters) {
+  const styleTags = mangaStyleTags(mg, st);
+  const palette = mangaPalette(mg.palette);
+  const scenes = arr(page.panels).map(p => p.content).filter(Boolean).join('; ');
+  const moodKey = arr(page.panels).map(p => p.mood).filter(m => m && m !== 'normal')[0] || 'normal';
+  const moodFilter = mangaLexicon.moodFilters[moodKey];
+  const parts = [styleTags, palette || 'manga', 'manga page, multi-panel comic page, panel borders, gutters, read order'];
+  if (characters) parts.push('characters: ' + characters);
+  if (scenes) parts.push('scene: ' + scenes);
+  if (moodFilter) parts.push(moodFilter.prompt);
+  return parts.filter(Boolean).join(', ');
+}
+
+// 单页生图（竖版漫画页）
+async function generateMangaPage(page, cfg, mg, st, characters) {
+  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('还没有填写接口地址（Base URL）');
+  const apiKey = loadImageKey();
+  const prompt = mangaPagePrompt(page, mg, st, characters);
+  const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: '1024x1536', response_format: 'b64_json' };
+  const neg = str(cfg.negative, '');
+  if (neg) body.negative_prompt = neg;
+  const res = await fetch(base + '/images/generations', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, apiKey ? { Authorization: 'Bearer ' + apiKey } : {}),
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
+    throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+  }
+  const j = await res.json();
+  const src = pickImageSrc(j);
+  if (!src) throw new Error('接口没有返回可识别的图片数据');
+  page.imageData = src;
+  page.prompt = prompt;
+  page.imageAt = Date.now();
+  return src;
+}
+
+// 主流程：为一话生成漫画（分镜脚本 → 逐页生图 → 存进 chapter.manga）
+async function generateChapterManga(st, chapter, force) {
+  if (!settings.platforms.manga) return;
+  const mg = settings.manga || {};
+  if (!force && mg.timing !== 'follow') return;   // 单独生成走手动按钮
+  const cfg = settings.imageGen || {};
+  if (!cfg.enabled) { notify('warning', '漫画生图：还没有启用图片生成 API'); return; }
+  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
+  if (!base) { notify('warning', '漫画生图：还没有填写接口地址（Base URL）'); return; }
+
+  const setBusy = txt => {
+    ui.busyText = txt;
+    const bt = root && root.querySelector('#jr-busy-text');
+    if (bt) bt.textContent = txt;
+  };
+
+  stopBusyTicker();
+  try {
+    setBusy('正在生成分镜脚本…');
+    const raw = await callLLM(mangaStoryboardPrompt(st, chapter));
+    const sb = parseMangaStoryboard(raw);
+    if (!sb.pages.length) throw new Error('分镜脚本解析失败（没有有效的分镜页）');
+    const characters = sb.characters || '';
+
+    let ok = 0;
+    for (let i = 0; i < sb.pages.length; i++) {
+      setBusy('正在生成漫画第 ' + (i + 1) + '/' + sb.pages.length + ' 页…');
+      try {
+        await generateMangaPage(sb.pages[i], cfg, mg, st, characters);
+        ok += 1;
+        saveState(st);
+      } catch (err) {
+        console.warn('[读者反响] 漫画第 ' + (i + 1) + ' 页生图失败', err);
+      }
+    }
+
+    chapter.manga = {
+      style: mangaStyleKey(mg, st),
+      palette: mg.palette,
+      characters: characters,
+      pages: sb.pages,
+      generatedAt: Date.now(),
+    };
+    saveState(st);
+    state = st;
+
+    if (ok) notify('success', '本' + lxOf(st).unit + '漫画已生成 ' + ok + '/' + sb.pages.length + ' 页');
+    else notify('warning', '漫画生图：没有一页生成成功');
+  } catch (err) {
+    notify('warning', '漫画生图失败：' + String((err && err.message) || err).slice(0, 120));
+  } finally {
+    startBusyTicker();
+  }
+}
+
+// 手动生成：漫画窗口里的「生成漫画」按钮（timing=manual 时用，或随时手动触发）
+async function genMangaByClick(no) {
+  const st = loadState() || state;
+  const c = (no ? arr(st.chapters).filter(x => x.no === no)[0] : null) || currentChapter(st);
+  if (!c) { notify('warning', '还没有章节内容'); return; }
+  const cfg = settings.imageGen || {};
+  if (!cfg.enabled) { notify('warning', '漫画生图：还没有启用图片生成 API（设置 → 平台管理 → 图片生成 API）'); return; }
+  await generateChapterManga(st, c, true);
+  render();
+}
+
 // 按需模式：点卡片上的「生成配图」按钮，只生成这一张
 async function genImageByClick(pf, id, no) {
   const st = loadState() || state;
@@ -3718,13 +3893,29 @@ function viewManga(st, c) {
   c = c || currentChapter(st);
   if (!c) return emptyHTML();
   const mg = settings.manga || {};
+  const manga = c.manga;
   let html = '';
   html += '<div class="jr-manga-wrap">';
   html += '  <div class="jr-manga-setup">';
-  html += '    <div class="jr-manga-setup-title">漫画生图 · 板块已就绪</div>';
+  html += '    <div class="jr-manga-setup-title">漫画生图</div>';
   html += '    <p class="jr-dim">画风：' + esc(MANGA_STYLES[mg.style] || mg.style) + ' · 配色：' + esc(MANGA_PALETTES[mg.palette] || mg.palette) + ' · 生成时机：' + esc(MANGA_TIMINGS[mg.timing] || mg.timing) + ' · 每话 ' + (mg.pages || 4) + ' 页</p>';
+  html += '    <div class="jr-row jr-pf-openrow"><button class="jr-btn jr-mini" data-act="gen-manga" data-no="' + esc(c.no) + '">' + (manga && arr(manga.pages).length ? '重新生成漫画' : '生成漫画') + '</button></div>';
   html += '  </div>';
-  html += '  <div class="jr-manga-placeholder">🖌️ 分镜漫画生成正在接入中——正式版会把本话剧情浓缩成分镜漫画页显示在这里。</div>';
+
+  const pages = manga && arr(manga.pages);
+  if (pages && pages.length) {
+    html += '  <div class="jr-manga-pages">';
+    pages.forEach(pg => {
+      if (pg.imageData) {
+        html += '    <figure class="jr-manga-page"><img class="jr-art-img" data-act="open-img" data-src="' + esc(pg.imageData) + '" src="' + esc(pg.imageData) + '" alt="第 ' + esc(pg.no) + ' 页"><figcaption class="jr-manga-page-no">第 ' + esc(pg.no) + ' 页</figcaption></figure>';
+      } else {
+        html += '    <div class="jr-manga-page jr-manga-page-pending"><div class="jr-manga-page-no">第 ' + esc(pg.no) + ' 页</div><div class="jr-dim">生成失败 / 未生成</div></div>';
+      }
+    });
+    html += '  </div>';
+  } else {
+    html += '  <div class="jr-manga-placeholder">🖌️ 还没有漫画页——点上面的「生成漫画」，把本' + esc(lxOf(st).unit) + '剧情浓缩成分镜漫画。</div>';
+  }
   html += '</div>';
   return html;
 }
@@ -4169,6 +4360,8 @@ function onRootClick(e) {
     runPfAction(act, el);
   } else if (act === 'open-pfwin') {
     togglePfWin(el.getAttribute('data-pfopen'));
+  } else if (act === 'gen-manga') {
+    genMangaByClick(num(el.getAttribute('data-no'), null));
   } else if (act === 'open-chapter') {
     ui.viewNo = num(el.getAttribute('data-no'), null);
     ui.tab = 'chapter';
