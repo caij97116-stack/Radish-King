@@ -145,6 +145,110 @@ export const mangaLexicon = {
   ],
 
   // ============================================================
+  // 光影 / 照明（全彩时用；黑白用网点明暗替代）
+  // ============================================================
+  lighting: {
+    directions: {
+      front: { name: '正面光', prompt: 'frontal lighting, even illumination' },
+      side: { name: '侧光', prompt: 'side lighting, strong form shadow' },
+      back: { name: '逆光', prompt: 'backlight, rim light, silhouette' },
+      top: { name: '顶光', prompt: 'top lighting, dramatic downward shadow' },
+      bottom: { name: '底光', prompt: 'under lighting, eerie upward shadow' },
+    },
+    mood: {
+      normal: { name: '自然光', prompt: 'natural daylight, clear soft shadows' },
+      warm: { name: '暖光', prompt: 'warm golden light, soft highlights, gentle shadows' },
+      suspense: { name: '阴间光', prompt: 'low-key lighting, deep shadows, cold desaturated light, heavy vignette' },
+      battle: { name: '硬朗戏剧光', prompt: 'hard dramatic light, strong contrast, dynamic rim light' },
+      memory: { name: '回忆光', prompt: 'soft focus, hazy faded light, nostalgic glow' },
+    },
+    extras: ['volume light / god rays 体积光', 'rim light 边缘光', 'ambient occlusion 环境遮蔽', 'specular highlight 高光', 'bounce light 反射光', 'color grading 色调分级'],
+  },
+
+  // ============================================================
+  // 打斗 / 动作指导
+  // ============================================================
+  action: {
+    // 打斗 / 战斗动作（含中英提示词）
+    combat: [
+      { name: '蓄力下蹲', prompt: 'crouching, coiling power, ready to spring' },
+      { name: '挥拳', prompt: 'throwing a punch, swinging fist' },
+      { name: '上勾拳', prompt: 'uppercut punch' },
+      { name: '回旋踢', prompt: 'spinning roundhouse kick' },
+      { name: '冲膝', prompt: 'knee strike' },
+      { name: '腾空跃起', prompt: 'jumping into the air' },
+      { name: '侧身闪避', prompt: 'dodging sideways, leaning away' },
+      { name: '蹬墙借力', prompt: 'kicking off a wall for momentum' },
+      { name: '格挡', prompt: 'blocking, guarding with arms' },
+      { name: '擒拿锁喉', prompt: 'grappling, choke hold' },
+      { name: '抓取投掷', prompt: 'grabbing and throwing' },
+      { name: '持械挥砍', prompt: 'weapon thrust, slash with blade' },
+      { name: '受身翻滚', prompt: 'rolling to break a fall' },
+      { name: '收招定格', prompt: 'finishing pose, holding a stance' },
+    ],
+    // 日常动作（含中英提示词）
+    daily: [
+      { name: '靠墙', prompt: 'leaning back against a wall, one foot up, arms crossed' },
+      { name: '手插口袋', prompt: 'standing with hands in pockets, shoulders slightly hunched' },
+      { name: '蹲下系鞋带', prompt: 'crouched on one knee tying a shoelace, looking up' },
+      { name: '抱臂', prompt: 'arms crossed over chest' },
+      { name: '翘腿坐', prompt: 'sitting with legs crossed' },
+      { name: '浅坐', prompt: 'sitting on the edge of a chair, hands on knees' },
+      { name: '托腮', prompt: 'resting chin on hand' },
+      { name: '俯身', prompt: 'leaning forward, bending down' },
+      { name: '回头', prompt: 'turning head to look back' },
+      { name: '仰望', prompt: 'looking up' },
+      { name: '低头', prompt: 'head down, looking down' },
+      { name: '转身', prompt: 'turning body around' },
+    ],
+    effects: ['速度线', '集中线', '冲击闪光', '冲击波', '碎屑飞溅', '残影'],
+    camera: ['低角度仰视增强压迫感', '俯视全景交代战局', '特写聚焦关键一击', '多格连排加速节奏'],
+    prompt: 'dynamic action scene, motion lines, impact effects, dramatic foreshortening, expressive body movement',
+  },
+
+  // ============================================================
+  // 场景参考（常见漫画场景清单，供分镜写具体背景）
+  // ============================================================
+  scene: {
+    school: { name: '学校', items: ['教室', '走廊', '屋顶天台', '图书馆', '校门', '体育馆', '操场'] },
+    home: { name: '家', items: ['和室', '卧室', '客厅', '厨房', '玄关', '楼梯', '浴室'] },
+    street: { name: '街道', items: ['住宅街', '商店街', '车站月台', '铁路道口', '小巷', '夜街', '便利店', '公交站', '公寓', '樱花道'] },
+    nature: { name: '自然 / 其他', items: ['公园', '咖啡馆', '电车内', '神社鸟居', '海边', '办公室', '天空云', '夕阳', '桥上', '河堤', '森林', '废墟', '屋顶'] },
+  },
+
+  // ============================================================
+  // 方位 / 站位（人物朝向与位置关系，避免人物糊成一团）
+  // ============================================================
+  position: {
+    facing: ['正对', '侧身', '背对', '回头', '对视', '并肩', '面对面', '背靠背', '错位', '前后'],
+    relation: ['一前一后', '一高一低', '一坐一立', '一近一远', '中间', '角落', '门口', '窗边', '台阶上下'],
+    eyeline: ['视线交汇', '一高一低看对方', '越过肩膀看', '低头看', '抬头看', '余光瞥'],
+    rules: [
+      '人物站位要明确：谁在左谁在右、谁前谁后、谁高谁低，避免同格人物糊成一团。',
+      '靠墙、侧头看、转身、回头这些动作要写清朝向与位置关系（如「背靠墙、侧头看向门口」）。',
+      '对视 / 对话时写清视线方向（平视 / 俯视 / 仰视），高矮差要体现（高个子眼睛位置更高）。',
+    ],
+  },
+
+  // ============================================================
+  // 原创设定分析（世界观 / 剧情里的原创要素，让画面更准确）
+  // ============================================================
+  worldbuilding: [
+    '世界观里有原创道具、能力、生物、场景时，从剧情里出现的具体描述去分析其特征并写进画面，不要含糊带过。',
+    '原创设定描述不仔细时，从剧情上下文合理推断其功能与外观，并保持前后一致。',
+    '同人 / 原作相关：优先使用世界书或剧情里已有的准确描述，其次才做推断。',
+    '有准确描述（外貌 / 服装 / 道具 / 场景）时照用，不要自由发挥改设定。',
+  ],
+
+  // ============================================================
+  // 准确描述来源（优先级，让生成更贴近原作）
+  // ============================================================
+  reference: [
+    '外貌 / 服装 / 标志性道具 / 常驻场景：优先用世界书、角色设定、剧情里已出现的准确描述。',
+    '描述缺失时，按画风与题材惯例补一个合理外观，并在 characters 里锁定，后续所有分镜保持一致。',
+  ],
+
+  // ============================================================
   // 分镜脚本单格字段说明
   // ============================================================
   panelSchema: [

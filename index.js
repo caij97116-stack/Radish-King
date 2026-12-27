@@ -3339,7 +3339,11 @@ function mangaStoryboardPrompt(st, chapter) {
     '要求：',
     '· 分成 ' + pages + ' 页，每页 3~6 格，按阅读顺序排列。',
     '· 每格给出：shot（景别+角度，如「全景 / 特写 / 仰视」）、content（画面内容，中文，写清人物、动作、场景）、dialogue（对白 / 旁白 / 拟声词，没有就留空字符串）、mood（氛围：normal / suspense / warm / memory / battle；悬疑、紧张、恐怖用 suspense）。',
+    '· 每格写清人物站位与朝向：谁左谁右、谁前谁后、谁高谁低、靠 / 坐 / 蹲 / 躺、侧头看向哪个方向、对视还是背对，不要让人物糊成一团。',
+    '· 场景要具体（如教室、屋顶天台、街道、森林、废墟、海边等），不要只写「某处 / 场景模糊」。',
     '· 同时给出 characters：本作主要角色的外貌描述（脸型、发型发色、瞳色、体型、常服、标志性配饰），这段要能让人物在每一页都保持同一个人。',
+    '· 世界观 / 剧情里若有原创道具、能力、生物、场景，要分析其具体特征并写进画面描述（描述不仔细就按剧情上下文合理推断，前后一致）。',
+    '· 外貌 / 服装 / 道具 / 场景若有世界书或剧情的准确描述，优先照用，不要自由发挥改设定。',
     '· 只输出 JSON，不要 markdown 代码块，不要解释。',
     '',
     '作品：《' + title + '》',
@@ -3378,6 +3382,13 @@ function mangaPagePrompt(page, mg, st, characters) {
   if (characters) parts.push('characters: ' + characters);
   if (scenes) parts.push('scene: ' + scenes);
   if (moodFilter) parts.push(moodFilter.prompt);
+  // v2.13.0：光影细节——全彩 / 封面彩色时按氛围补光；全黑白用网点明暗（不加彩色光影词）
+  if (mg.palette === 'full' || mg.palette === 'cover') {
+    const lm = mangaLexicon.lighting && mangaLexicon.lighting.mood && mangaLexicon.lighting.mood[moodKey];
+    if (lm) parts.push(lm.prompt);
+  }
+  // 打斗 / 动作指导
+  if (moodKey === 'battle' && mangaLexicon.action) parts.push(mangaLexicon.action.prompt);
   return parts.filter(Boolean).join(', ');
 }
 
