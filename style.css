@@ -613,31 +613,24 @@
   border-radius: 999px; padding: 0 6px; line-height: 16px; white-space: nowrap;
 }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-reply-to { font-size: 11px; color: #8a8478; flex: 0 0 auto; }
-.jr-author-card .jr-bio-line { min-height: 1.2em; }
-.jr-author-card .jr-bio-line.jr-clue {
+.jr-author-page .jr-bio-line { min-height: 1.2em; }
+.jr-author-page .jr-bio-line.jr-clue {
   background: #fff3c4; border-radius: 4px; padding: 1px 4px; color: #6b4b00; font-weight: 700;
 }
 
-.jr-author-mask {
-  position: fixed; inset: 0; z-index: 2147483800; background: rgba(0, 0, 0, .55);
-  display: flex; align-items: center; justify-content: center; padding: 16px;
-}
-.jr-author-card {
-  width: 360px; max-width: 92vw; max-height: 80vh; overflow: auto; background: #fff; border-radius: 12px;
-  padding: 12px 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, .35); font-size: 12px; color: #3d3a33;
-}
-.jr-author-card .jr-author-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-.jr-author-card .jr-author-meta { flex: 1 1 auto; min-width: 0; }
-.jr-author-card .jr-author-name { font-size: 15px; font-weight: 800; color: #2b2a26; }
-.jr-author-card .jr-author-bio-title { font-size: 11px; font-weight: 700; color: #0096fa; margin: 6px 0 3px; }
-.jr-author-card .jr-author-bio {
+.jr-author-page .jr-author-top { margin-bottom: 8px; }
+.jr-author-page .jr-author-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+.jr-author-page .jr-author-meta { flex: 1 1 auto; min-width: 0; }
+.jr-author-page .jr-author-name { font-size: 15px; font-weight: 800; color: #2b2a26; }
+.jr-author-page .jr-author-bio-title { font-size: 11px; font-weight: 700; color: #0096fa; margin: 6px 0 3px; }
+.jr-author-page .jr-author-bio {
   background: #f4f8fb; border-left: 3px solid #9fc0d9; border-radius: 0 6px 6px 0; padding: 6px 8px;
   line-height: 1.65; white-space: pre-wrap; word-break: break-word;
 }
-.jr-author-card .jr-author-works { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
-.jr-author-card .jr-author-work { font-size: 12px; line-height: 1.6; }
-.jr-author-card .jr-ao3-chip { font-size: 10px; border-radius: 4px; padding: 0 5px; line-height: 16px; border: 1px solid #d8d2c4; color: #4a463c; background: #faf7ef; }
-.jr-author-card .jr-avatar { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; color: #fff; font-size: 13px; font-weight: 700; flex: 0 0 auto; }
+.jr-author-page .jr-author-works { margin-top: 8px; display: flex; flex-direction: column; gap: 4px; }
+.jr-author-page .jr-author-work { font-size: 12px; line-height: 1.6; }
+.jr-author-page .jr-ao3-chip { font-size: 10px; border-radius: 4px; padding: 0 5px; line-height: 16px; border: 1px solid #d8d2c4; color: #4a463c; background: #faf7ef; }
+.jr-author-page .jr-avatar { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 50%; color: #fff; font-size: 13px; font-weight: 700; flex: 0 0 auto; }
 
 /* ============================================================
  * v2.5.0 各平台主题美化（风格统一但各有各的漂亮）

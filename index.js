@@ -1208,7 +1208,7 @@ async function callCustomLLM(prompt) {
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-    throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
   }
   const j = await res.json();
   const content = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
@@ -1574,7 +1574,7 @@ function normalizePixiv(raw, no) {
     }
   });
   // 保证密码线索真的能找到、真的能看见：
-  //   where=profile → 写进作者主页简介（openAuthorModal 会高亮线索行）
+  //   where=profile → 写进作者主页简介（viewPixivAuthor 会高亮线索行）
   //   where=caption → 写进另一篇「没上锁」作品的说明（上锁作品的说明是看不到的；没有未上锁作品就改放主页简介）
   works.forEach(w => {
     const lk = w.lock;
@@ -2041,6 +2041,7 @@ const ui = {
   pfWin: {},          // 各平台独立窗口是否打开 { lofter, x, ao3, pixiv }
   pfNo: {},           // 各平台窗口当前看的第几话（null / 未设 = 跟随萝卜王）
   pfPos: {},          // 各平台窗口位置 { left, top, width, height }
+  pfPage: {},         // 各平台窗口内的子页面（如 pixiv 作者主页 { name, no }）
   zhOpen: {},
   lockErr: {},
   lockNo: {},
@@ -2956,8 +2957,16 @@ function pfWinHTML(pf, st) {
   if (!st || !st.chapters || !st.chapters.length || !c) {
     body = '<div class="jr-dim jr-pad">还没有内容：先在萝卜王面板里更新一话，这里会同步出现该平台的内容。</div>';
   } else {
-    const view = pf === 'manga' ? viewManga : pf === 'lofter' ? viewLofter : pf === 'x' ? viewX : pf === 'ao3' ? viewAo3 : viewPixiv;
-    body = '<div class="jr-pf-view jr-pf-view-' + pf + '">' + view(st, c) + '</div>';
+    let inner;
+    if (pf === 'pixiv' && ui.pfPage && ui.pfPage.pixiv && ui.pfPage.pixiv.name) {
+      const ap = ui.pfPage.pixiv;
+      const ac = (ap.no !== null && ap.no !== undefined ? arr(st.chapters).filter(x => x.no === ap.no)[0] : null) || c;
+      inner = viewPixivAuthor(st, ac, ap.name);
+    } else {
+      const view = pf === 'manga' ? viewManga : pf === 'lofter' ? viewLofter : pf === 'x' ? viewX : pf === 'ao3' ? viewAo3 : viewPixiv;
+      inner = view(st, c);
+    }
+    body = '<div class="jr-pf-view jr-pf-view-' + pf + '">' + inner + '</div>';
   }
   return head + '<div class="jr-body jr-pf-win-body">' + body + '</div>';
 }
@@ -3136,8 +3145,14 @@ function runPfAction(act, el) {
     if (w) { w.unlocked = true; w.unlockedBy = 'brute'; saveState(state); render(); }
   } else if (act === 'lock-submit') {
     submitLock(el.getAttribute('data-id'));
-  } else if (act === 'open-author') {
-    openAuthorModal(el.getAttribute('data-name'), num(el.getAttribute('data-no'), null));
+  } else if (act === 'pf-author') {
+    ui.pfPage = ui.pfPage || {};
+    ui.pfPage.pixiv = { name: el.getAttribute('data-name') || '', no: num(el.getAttribute('data-no'), null) };
+    render();
+  } else if (act === 'back-author') {
+    ui.pfPage = ui.pfPage || {};
+    delete ui.pfPage.pixiv;
+    render();
   } else if (act === 'gen-image') {
     genImageByClick(el.getAttribute('data-pf') || '', el.getAttribute('data-id') || '', num(el.getAttribute('data-no'), null));
   } else if (act === 'gen-manga') {
@@ -3273,7 +3288,7 @@ async function generateOneImage(item, cfg) {
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-    throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
   }
   const j = await res.json();
   const src = pickImageSrc(j);
@@ -3419,7 +3434,7 @@ async function generateMangaPage(page, cfg, mg, st, characters) {
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-    throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
   }
   const j = await res.json();
   const src = pickImageSrc(j);
@@ -3454,7 +3469,7 @@ async function generateChapterManga(st, chapter, force) {
     if (!sb.pages.length) throw new Error('分镜脚本解析失败（没有有效的分镜页）');
     const characters = sb.characters || '';
 
-    let ok = 0;
+    let ok = 0, firstErr = '';
     for (let i = 0; i < sb.pages.length; i++) {
       setBusy('正在生成漫画第 ' + (i + 1) + '/' + sb.pages.length + ' 页…');
       try {
@@ -3462,6 +3477,7 @@ async function generateChapterManga(st, chapter, force) {
         ok += 1;
         saveState(st);
       } catch (err) {
+        if (!firstErr) firstErr = String((err && err.message) || err).slice(0, 100);
         console.warn('[读者反响] 漫画第 ' + (i + 1) + ' 页生图失败', err);
       }
     }
@@ -3477,7 +3493,7 @@ async function generateChapterManga(st, chapter, force) {
     state = st;
 
     if (ok) notify('success', '本' + lxOf(st).unit + '漫画已生成 ' + ok + '/' + sb.pages.length + ' 页');
-    else notify('warning', '漫画生图：没有一页生成成功');
+    else notify('warning', '漫画生图：没有一页生成成功' + (firstErr ? '（' + firstErr + '）' : ''));
   } catch (err) {
     notify('warning', '漫画生图失败：' + String((err && err.message) || err).slice(0, 120));
   } finally {
@@ -3548,7 +3564,7 @@ async function fetchImageModels() {
     if (!res.ok) {
       let msg = '';
       try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-      throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+      throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
     }
     const j = await res.json();
     const ids = arr(j && j.data).map(m => str(m && m.id, '')).filter(Boolean);
@@ -3592,7 +3608,7 @@ async function fetchLlmModels() {
     if (!res.ok) {
       let msg = '';
       try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-      throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+      throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
     }
     const j = await res.json();
     const ids = arr(j && j.data).map(m => str(m && m.id, '')).filter(Boolean);
@@ -3770,11 +3786,6 @@ function submitLock(id) {
   render();
 }
 
-let authorModalEl = null;
-function closeAuthorModal() {
-  if (authorModalEl && authorModalEl.parentNode) authorModalEl.parentNode.removeChild(authorModalEl);
-  authorModalEl = null;
-}
 // 简介里像密码线索的行高亮显示，方便读者一眼看到
 function bioHTML(bio) {
   if (!bio) return '<span class="jr-dim">（这个人很懒，什么都没写）</span>';
@@ -3783,12 +3794,9 @@ function bioHTML(bio) {
     return '<div class="jr-bio-line' + (isClue ? ' jr-clue' : '') + '">' + escBr(line) + '</div>';
   }).join('');
 }
-function openAuthorModal(name, no) {
-  const st = state || loadState();
+// Pixiv 作者主页：面板内切换（不再用全屏遮罩）。点作者名进入、点「返回」回到作品列表
+function viewPixivAuthor(st, c, name) {
   const chapters = arr(st && st.chapters);
-  let c = null;
-  if (no !== null && no !== undefined) c = chapters.filter(x => x.no === no)[0] || null;
-  c = c || currentChapter(st);
   const data = c && c.platforms && c.platforms.pixiv;
   const authors = arr(data && data.authors);
   let a = authors.filter(x => x.name === name)[0];
@@ -3802,25 +3810,18 @@ function openAuthorModal(name, no) {
   }
   if (!a) a = { name: name, bio: '', followers: 0 };
   const works = arr(data && data.works).filter(w => w.author === name);
-  closeAuthorModal();
-  const mask = document.createElement('div');
-  mask.id = 'jr-author-modal';
-  mask.className = 'jr-author-mask';
-  mask.innerHTML = '<div class="jr-author-card">' +
-    '<div class="jr-author-head"><span class="jr-avatar" style="background:' + avatarColor(a.name) + '">' + avatarOf(a.name) + '</span>' +
-    '<div class="jr-author-meta"><div class="jr-author-name">' + esc(a.name) + '</div><div class="jr-post-sub">Pixiv 投稿者 · 粉丝 ' + fmtLikes(a.followers) + ' · 本话投稿 ' + works.length + ' 篇</div></div>' +
-    '<button class="jr-btn jr-mini" data-act="close-author">关闭</button></div>' +
-    '<div class="jr-author-bio-title">主页简介</div>' +
-    '<div class="jr-author-bio">' + bioHTML(a.bio) + '</div>' +
-    '<div class="jr-author-works">' + works.map(w => '<div class="jr-author-work"><span class="jr-ao3-chip">' + esc(w.type) + '</span> ' + esc(w.title) + (w.lock && !w.unlocked ? ' <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div>').join('') + '</div>' +
-    '</div>';
-  mask.addEventListener('click', ev => {
-    if (ev.target === mask) { closeAuthorModal(); return; }
-    const b = ev.target && ev.target.closest ? ev.target.closest('[data-act="close-author"]') : null;
-    if (b) closeAuthorModal();
-  });
-  document.body.appendChild(mask);
-  authorModalEl = mask;
+  const typeLabel = { illust: 'イラスト · 插画', manga: '漫画', novel: '小説 · 小说' };
+  let html = '';
+  html += '<div class="jr-author-page">';
+  html += '  <div class="jr-author-top"><button class="jr-btn jr-mini" data-act="back-author">← 返回</button></div>';
+  html += '  <div class="jr-author-head"><span class="jr-avatar" style="background:' + avatarColor(a.name) + '">' + avatarOf(a.name) + '</span>' +
+    '<div class="jr-author-meta"><div class="jr-author-name">' + esc(a.name) + '</div><div class="jr-post-sub">Pixiv 投稿者 · 粉丝 ' + fmtLikes(a.followers) + ' · 本话投稿 ' + works.length + ' 篇</div></div></div>';
+  html += '  <div class="jr-author-bio-title">主页简介</div>';
+  html += '  <div class="jr-author-bio">' + bioHTML(a.bio) + '</div>';
+  html += '  <div class="jr-author-bio-title">投稿作品</div>';
+  html += '  <div class="jr-author-works">' + (works.length ? works.map(w => '<div class="jr-author-work"><span class="jr-ao3-chip">' + esc(typeLabel[w.type] || w.type) + '</span> ' + esc(w.title) + (w.lock && !w.unlocked ? ' <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div>').join('') : '<div class="jr-dim">本话没有投稿</div>') + '</div>';
+  html += '</div>';
+  return html;
 }
 
 // ---------- AO3 视图 ----------
@@ -3880,7 +3881,7 @@ function viewPixiv(st, c) {
     const hl = ui.highlightId && ui.highlightId === w.id ? ' jr-hl' : '';
     html += '<article class="jr-px-card' + hl + '" data-item-id="' + esc(w.id) + '">';
     html += '  <div class="jr-px-head"><span class="jr-avatar" style="background:' + avatarColor(w.author) + '">' + avatarOf(w.author) + '</span>' +
-      '<div><div class="jr-author"><button class="jr-author-link" data-act="open-author" data-name="' + esc(w.author) + '" data-no="' + c.no + '" title="查看作者主页（简介里可能有密码线索）">' + esc(w.author) + '</button> <span class="jr-author-home-tip">主页</span></div>' +
+      '<div><div class="jr-author"><button class="jr-author-link" data-act="pf-author" data-name="' + esc(w.author) + '" data-no="' + c.no + '" title="查看作者主页（简介里可能有密码线索）">' + esc(w.author) + '</button> <span class="jr-author-home-tip">主页</span></div>' +
       '<div class="jr-post-sub">' + esc(typeLabel[w.type] || w.type) + (w.lock ? ' · <span class="jr-lock-mini">🔒 ' + esc(w.lock.label || '') + '</span>' : '') + '</div></div></div>';
     html += '  <h3 class="jr-px-title">' + esc(w.title) + '</h3>';
     if (w.lock && !w.unlocked) {
@@ -4393,7 +4394,7 @@ function onRootClick(e) {
     playDanmaku(c ? c.danmaku : []);
   } else if (act === 'gen-image') {
     genImageByClick(el.getAttribute('data-pf') || '', el.getAttribute('data-id') || '', num(el.getAttribute('data-no'), null));
-  } else if (act === 'toggle-zh' || act === 'jump-link' || act === 'open-img' || act === 'lock-yes' || act === 'lock-no' || act === 'lock-brute' || act === 'lock-submit' || act === 'open-author') {
+  } else if (act === 'toggle-zh' || act === 'jump-link' || act === 'open-img' || act === 'lock-yes' || act === 'lock-no' || act === 'lock-brute' || act === 'lock-submit' || act === 'pf-author' || act === 'back-author') {
     runPfAction(act, el);
   } else if (act === 'open-pfwin') {
     togglePfWin(el.getAttribute('data-pfopen'));
@@ -5010,7 +5011,6 @@ function cleanup() {
   }
   closeModal();
   closeLightbox();
-  closeAuthorModal();
   Object.keys(pfEls).forEach(k => {
     const el = pfEls[k];
     if (el && el.parentNode) el.parentNode.removeChild(el);
