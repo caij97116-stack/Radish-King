@@ -3007,6 +3007,12 @@ function bindPfWin(el, pf) {
       ui.pfNo[pf] = t.value === '' ? null : num(t.value, null);
       ui.highlightId = '';
       render();
+      return;
+    }
+    // v2.14.1：漫画窗口里的 data-set 设置（画风 / 配色 / 时机 / 页数）
+    if (t && t.getAttribute && t.getAttribute('data-set')) {
+      applySettingChange(t);
+      render();
     }
   });
   el.addEventListener('keydown', ev => {
@@ -3132,6 +3138,10 @@ function runPfAction(act, el) {
     submitLock(el.getAttribute('data-id'));
   } else if (act === 'open-author') {
     openAuthorModal(el.getAttribute('data-name'), num(el.getAttribute('data-no'), null));
+  } else if (act === 'gen-image') {
+    genImageByClick(el.getAttribute('data-pf') || '', el.getAttribute('data-id') || '', num(el.getAttribute('data-no'), null));
+  } else if (act === 'gen-manga') {
+    genMangaByClick(num(el.getAttribute('data-no'), null));
   }
 }
 
@@ -4465,18 +4475,21 @@ function onRootChange(e) {
     return;
   }
 
-  const key = el.getAttribute('data-set');
-  if (!key) return;
+  if (applySettingChange(el)) render();
+}
 
+// 处理 data-set 字段改动（主面板与独立窗口共用；漫画窗口里的画风 / 配色 / 时机 / 页数也走这里）
+function applySettingChange(el) {
+  if (!el || !el.getAttribute) return false;
+  const key = el.getAttribute('data-set');
+  if (!key) return false;
   let val;
   if (el.type === 'checkbox') val = !!el.checked;
-  else if (el.type === 'radio') { if (!el.checked) return; val = el.value; }
+  else if (el.type === 'radio') { if (!el.checked) return false; val = el.value; }
   else if (el.type === 'number' || el.type === 'range') val = Number(el.value);
   else val = el.value;
-
   if (key.indexOf('.') >= 0) setByPath(settings, key, val);
   else settings[key] = val;
-
   if (key === 'hiatusChance') settings.hiatusChance = clamp(settings.hiatusChance, 0, 40);
   if (key.indexOf('imageGen.') === 0) normImageGenCount(settings.imageGen);
   if (key.indexOf('platformLang.') === 0) {
@@ -4485,8 +4498,16 @@ function onRootChange(e) {
   }
   if (key === 'imageGen.template' && !String(val).trim()) settings.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
   if (key === 'imageGen.negative' && !String(val).trim()) settings.imageGen.negative = DEFAULT_IMAGE_NEGATIVE;
+  // v2.14.1：漫画设置归一化
+  if (key.indexOf('manga.') === 0) {
+    if (!MANGA_STYLES[settings.manga.style]) settings.manga.style = 'shoujoRetro';
+    if (!MANGA_PALETTES[settings.manga.palette]) settings.manga.palette = 'full';
+    settings.manga.timing = settings.manga.timing === 'manual' ? 'manual' : 'follow';
+    settings.manga.customStyle = str(settings.manga.customStyle, '');
+    settings.manga.pages = clamp(Math.round(num(settings.manga.pages, 4)) || 4, 1, 10);
+  }
   saveSettings();
-  render();
+  return true;
 }
 
 function bindDrag() {
