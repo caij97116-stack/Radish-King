@@ -636,15 +636,30 @@ function buildImagePrompt(imagePrompt, cfg) {
 // 不同 OpenAI 兼容中转站的返回字段不一样，这里尽量多认几种，避免「请求已扣费、却解析不出图」。
 function pickImageSrc(j) {
   if (!j || typeof j !== 'object') return '';
+  const toData = b => {
+    if (!b) return '';
+    const s = String(b).trim();
+    if (!s) return '';
+    if (/^data:image\//i.test(s)) return s;
+    if (/^https?:\/\//i.test(s)) return s;
+    if (/^\/9j\//.test(s)) return 'data:image/jpeg;base64,' + s;   // JPEG base64 通常以 /9j/ 开头
+    return 'data:image/png;base64,' + s;
+  };
   function grab(o) {
-    if (!o || typeof o !== 'object') return '';
-    if (o.b64_json) return 'data:image/png;base64,' + o.b64_json;
-    if (o.b64) return 'data:image/png;base64,' + o.b64;
-    if (o.url) return o.url;
+    if (!o) return '';
+    if (typeof o === 'string') return toData(o);
+    if (typeof o !== 'object') return '';
+    if (o.b64_json) return toData(o.b64_json);
+    if (o.b64) return toData(o.b64);
+    if (o.base64) return toData(o.base64);
+    if (o.url) return String(o.url);
+    if (o.image_url) return String(o.image_url);
+    if (o.image) return typeof o.image === 'string' ? toData(o.image) : grab(o.image);
     return '';
   }
   function scan(v) {
     if (Array.isArray(v)) { for (let i = 0; i < v.length; i++) { const s = grab(v[i]); if (s) return s; } }
+    else if (typeof v === 'string') { const s = toData(v); if (s) return s; }
     else { const s = grab(v); if (s) return s; }
     return '';
   }
@@ -654,7 +669,11 @@ function pickImageSrc(j) {
   if (s) return s;
   s = scan(j.output);
   if (s) return s;
-  return '';
+  s = scan(j.result);
+  if (s) return s;
+  s = scan(j.urls);
+  if (s) return s;
+  return grab(j);
 }
 
 function saveSettings() {
@@ -3292,7 +3311,11 @@ async function generateOneImage(item, cfg) {
   }
   const j = await res.json();
   const src = pickImageSrc(j);
-  if (!src) throw new Error('接口没有返回可识别的图片数据（b64_json / url / b64 / images[] / output[]）');
+  if (!src) {
+    let raw = '';
+    try { raw = JSON.stringify(j).slice(0, 200); } catch (e) { /* ignore */ }
+    throw new Error('接口没有返回可识别的图片数据' + (raw ? '（响应：' + raw + '）' : ''));
+  }
   item.imageData = src;
   item.imagePromptUsed = prompt;
   item.imageAt = Date.now();
@@ -3438,7 +3461,11 @@ async function generateMangaPage(page, cfg, mg, st, characters) {
   }
   const j = await res.json();
   const src = pickImageSrc(j);
-  if (!src) throw new Error('接口没有返回可识别的图片数据');
+  if (!src) {
+    let raw = '';
+    try { raw = JSON.stringify(j).slice(0, 200); } catch (e) { /* ignore */ }
+    throw new Error('接口没有返回可识别的图片数据' + (raw ? '（响应：' + raw + '）' : ''));
+  }
   page.imageData = src;
   page.prompt = prompt;
   page.imageAt = Date.now();
