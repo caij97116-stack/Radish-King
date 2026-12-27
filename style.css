@@ -908,6 +908,8 @@
 }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-imgmode-title { font-size: 12px; font-weight: 700; margin-bottom: 6px; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-imgmode .jr-check { align-items: flex-start; margin-bottom: 4px; cursor: pointer; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-llm-sources { gap: 16px; margin-bottom: 6px; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-llm-sources .jr-check { align-items: center; cursor: pointer; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-imgcount {
   border: 1px dashed #d8d2c4; border-radius: 6px; padding: 8px 9px; margin: 8px 0 10px; background: #fffdf8;
 }

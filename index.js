@@ -229,6 +229,7 @@ const IMAGE_STYLES = {
 const DEFAULT_IMAGE_TEMPLATE = '{style}, {prompt}, {extra}, {suffix}';
 const DEFAULT_IMAGE_NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits, fused fingers, worst quality, low quality, jpeg artifacts, signature, watermark, username, text, blurry, photorealistic, realistic, real person, photo, photograph, 3d render, 3d, DSLR, western cartoon, semi-realistic, realistic skin';
 const IMAGE_KEY_LS = 'radish_image_key';
+const LLM_KEY_LS = 'radish_llm_key';
 const GENERATION_LEVELS = {
   compact: '精简 · 只生成主内容（省 token）',
   standard: '标准 · 主内容 + 已启用平台各 1 次（推荐）',
@@ -268,6 +269,12 @@ const DEFAULT_SETTINGS = {
     fixedCount: 3,
     randomMin: 2,
     randomMax: 5,
+  },
+  // v2.9.0：文本生成 API（生成读者反响内容）来源 —— 'tavern' 跟随酒馆当前连接（默认）/ 'custom' 自定义 OpenAI 兼容 API
+  llm: {
+    source: 'tavern',
+    baseUrl: '',
+    model: '',
   },
 };
 
@@ -471,7 +478,7 @@ function mergeNestedDefaults(target, defaults) {
 }
 
 function loadSettings() {
-  const out = Object.assign({}, DEFAULT_SETTINGS, { platforms: Object.assign({}, DEFAULT_SETTINGS.platforms), imageGen: Object.assign({}, DEFAULT_SETTINGS.imageGen), platformLang: Object.assign({}, DEFAULT_SETTINGS.platformLang) });
+  const out = Object.assign({}, DEFAULT_SETTINGS, { platforms: Object.assign({}, DEFAULT_SETTINGS.platforms), imageGen: Object.assign({}, DEFAULT_SETTINGS.imageGen), platformLang: Object.assign({}, DEFAULT_SETTINGS.platformLang), llm: Object.assign({}, DEFAULT_SETTINGS.llm) });
   try {
     const ctx = getCtx();
     const store = ctx && ctx.extensionSettings;
@@ -499,13 +506,14 @@ function loadSettings() {
   out.hiatusChance = clamp(out.hiatusChance, 0, 40);
   out.maxContextChars = clamp(out.maxContextChars, 600, 6000);
   // 嵌套设置补默认值 + 校正
-  mergeNestedDefaults(out, { platforms: DEFAULT_SETTINGS.platforms, imageGen: DEFAULT_SETTINGS.imageGen, platformLang: DEFAULT_SETTINGS.platformLang });
+  mergeNestedDefaults(out, { platforms: DEFAULT_SETTINGS.platforms, imageGen: DEFAULT_SETTINGS.imageGen, platformLang: DEFAULT_SETTINGS.platformLang, llm: DEFAULT_SETTINGS.llm });
   // 萝卜王固定启用
   out.platforms.radish = true;
   // v2.7.0：其他平台语言（默认全中文）+ 生图数量设置
   out.platformLang = Object.assign({}, DEFAULT_SETTINGS.platformLang, out.platformLang);
   Object.keys(DEFAULT_SETTINGS.platformLang).forEach(k => { out.platformLang[k] = normPlatformLang(out.platformLang[k]); });
   normImageGenCount(out.imageGen);
+  out.llm.source = out.llm.source === 'custom' ? 'custom' : 'tavern';
   if (!GENERATION_LEVELS[out.generationLevel]) out.generationLevel = 'standard';
   if (!IMAGE_STYLES[out.imageGen.style]) out.imageGen.style = 'cel';
   if (!out.imageGen.template) out.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
@@ -518,7 +526,7 @@ function loadSettings() {
     const store = ctx && ctx.extensionSettings;
     const saved = store && store[MODULE_NAME];
     if (saved && typeof saved === 'object' &&
-      (saved.platforms === undefined || saved.imageGen === undefined || saved.generationLevel === undefined || saved.platformLang === undefined)) {
+      (saved.platforms === undefined || saved.imageGen === undefined || saved.generationLevel === undefined || saved.platformLang === undefined || saved.llm === undefined)) {
       store[MODULE_NAME] = Object.assign({}, out);
       if (typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
     }
@@ -555,6 +563,17 @@ function saveImageKey(v) {
   try {
     if (v) localStorage.setItem(IMAGE_KEY_LS, v);
     else localStorage.removeItem(IMAGE_KEY_LS);
+  } catch (e) { /* ignore */ }
+}
+
+// 文本生成（自定义 API）密钥单独存 localStorage，不写进 extensionSettings / 聊天数据 / 导出
+function loadLlmKey() {
+  try { return localStorage.getItem(LLM_KEY_LS) || ''; } catch (e) { return ''; }
+}
+function saveLlmKey(v) {
+  try {
+    if (v) localStorage.setItem(LLM_KEY_LS, v);
+    else localStorage.removeItem(LLM_KEY_LS);
   } catch (e) { /* ignore */ }
 }
 
@@ -1088,6 +1107,10 @@ function asText(r) {
 }
 
 async function callLLM(prompt) {
+  // v2.9.0：自定义 API 模式（用自己的 OpenAI 兼容接口生成，不跟随酒馆当前连接）
+  if (settings.llm && settings.llm.source === 'custom') {
+    return callCustomLLM(prompt);
+  }
   const ctx = getCtx();
   if (!ctx) throw new Error('当前环境不支持 AI 生成，请确认酒馆版本');
   const sys = '你是读者社区内容生成器。只输出合法 JSON，不要 markdown 代码块，不要解释。';
@@ -1120,6 +1143,38 @@ async function callLLM(prompt) {
     if (txt) return txt;
   }
   throw new Error('当前环境不支持 AI 生成，请确认酒馆版本（需要 generateRaw / generateQuietPrompt）');
+}
+
+// 自定义 API 生成：POST {baseUrl}/chat/completions（OpenAI 兼容），带 system + user 提示词
+async function callCustomLLM(prompt) {
+  const cfg = settings.llm || {};
+  const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
+  if (!base) throw new Error('自定义 API：还没有填写接口地址（Base URL）');
+  const key = loadLlmKey();
+  const model = str(cfg.model, '');
+  if (!model) throw new Error('自定义 API：还没有选择模型（可点「拉取模型」）');
+  const sys = '你是读者社区内容生成器。只输出合法 JSON，不要 markdown 代码块，不要解释。';
+  const res = await fetch(base + '/chat/completions', {
+    method: 'POST',
+    headers: Object.assign({ 'Content-Type': 'application/json' }, key ? { Authorization: 'Bearer ' + key } : {}),
+    body: JSON.stringify({
+      model: model,
+      messages: [
+        { role: 'system', content: sys },
+        { role: 'user', content: prompt },
+      ],
+      temperature: 0.8,
+    }),
+  });
+  if (!res.ok) {
+    let msg = '';
+    try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
+    throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+  }
+  const j = await res.json();
+  const content = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
+  if (!content) throw new Error('接口没有返回文本内容');
+  return content;
 }
 
 // ============================================================
@@ -1956,6 +2011,8 @@ const ui = {
   busyTimer: null,
   busyText: '',
   lastOpts: null,
+  imageModels: [],   // 生图 API 拉取到的模型 id 列表（用于 datalist 下拉，临时状态）
+  llmModels: [],     // 文本生成（自定义 API）拉取到的模型 id 列表（临时状态）
 };
 
 let root = null;
@@ -3226,6 +3283,94 @@ async function genImageByClick(pf, id, no) {
   }
 }
 
+// 拉取生图接口的可用模型列表（GET {baseUrl}/models），填充到设置页模型下拉（datalist）
+async function fetchImageModels() {
+  const baseInput = root && root.querySelector('[data-set="imageGen.baseUrl"]');
+  const keyInput = root && root.querySelector('#jr-img-key');
+  const base = str(baseInput ? baseInput.value : '', '').trim().replace(/\/+$/, '');
+  const key = str(keyInput ? keyInput.value : '', '').trim() || loadImageKey();
+  if (!base) { notify('warning', '请先填写接口地址（Base URL）'); return; }
+  // 先把当前输入保存，避免拉取后 render 把还没失焦的输入丢掉
+  if (baseInput && baseInput.value) settings.imageGen.baseUrl = str(baseInput.value).trim().replace(/\/+$/, '');
+  if (keyInput && keyInput.value) saveImageKey(keyInput.value.trim());
+  stopBusyTicker();
+  ui.busyText = '正在拉取模型…';
+  const bt = root && root.querySelector('#jr-busy-text');
+  if (bt) bt.textContent = ui.busyText;
+  try {
+    const res = await fetch(base + '/models', {
+      method: 'GET',
+      headers: Object.assign({}, key ? { Authorization: 'Bearer ' + key } : {}),
+    });
+    if (!res.ok) {
+      let msg = '';
+      try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
+      throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    }
+    const j = await res.json();
+    const ids = arr(j && j.data).map(m => str(m && m.id, '')).filter(Boolean);
+    if (!ids.length) throw new Error('接口没有返回模型列表');
+    // 生图相关模型排前面，方便选；其余保留在列表里
+    ids.sort((a, b) => {
+      const ka = /image|dall|diffus|flux|\bsd\b|stable|midjourney|\bmj\b/i.test(a) ? 0 : 1;
+      const kb = /image|dall|diffus|flux|\bsd\b|stable|midjourney|\bmj\b/i.test(b) ? 0 : 1;
+      return ka - kb || a.localeCompare(b);
+    });
+    ui.imageModels = ids;
+    if (!str(settings.imageGen.model, '') && ids.length) settings.imageGen.model = ids[0];
+    saveSettings();
+    notify('success', '拉到 ' + ids.length + ' 个模型');
+  } catch (err) {
+    notify('warning', '拉取模型失败：' + String((err && err.message) || err).slice(0, 100));
+  } finally {
+    startBusyTicker();
+    render();
+  }
+}
+
+// 拉取文本生成（自定义 API）的可用模型列表（GET {baseUrl}/models），填充到设置页模型下拉（datalist）
+async function fetchLlmModels() {
+  const baseInput = root && root.querySelector('[data-set="llm.baseUrl"]');
+  const keyInput = root && root.querySelector('#jr-llm-key');
+  const base = str(baseInput ? baseInput.value : '', '').trim().replace(/\/+$/, '');
+  const key = str(keyInput ? keyInput.value : '', '').trim() || loadLlmKey();
+  if (!base) { notify('warning', '请先填写接口地址（Base URL）'); return; }
+  if (baseInput && baseInput.value) settings.llm.baseUrl = str(baseInput.value).trim().replace(/\/+$/, '');
+  if (keyInput && keyInput.value) saveLlmKey(keyInput.value.trim());
+  stopBusyTicker();
+  ui.busyText = '正在拉取模型…';
+  const bt = root && root.querySelector('#jr-busy-text');
+  if (bt) bt.textContent = ui.busyText;
+  try {
+    const res = await fetch(base + '/models', {
+      method: 'GET',
+      headers: Object.assign({}, key ? { Authorization: 'Bearer ' + key } : {}),
+    });
+    if (!res.ok) {
+      let msg = '';
+      try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
+      throw new Error('HTTP ' + res.status + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    }
+    const j = await res.json();
+    const ids = arr(j && j.data).map(m => str(m && m.id, '')).filter(Boolean);
+    if (!ids.length) throw new Error('接口没有返回模型列表');
+    ids.sort((a, b) => {
+      const ka = /gpt|claude|deepseek|qwen|glm|gemini|llama|mistral|moonshot|doubao|kimi/i.test(a) ? 0 : 1;
+      const kb = /gpt|claude|deepseek|qwen|glm|gemini|llama|mistral|moonshot|doubao|kimi/i.test(b) ? 0 : 1;
+      return ka - kb || a.localeCompare(b);
+    });
+    ui.llmModels = ids;
+    if (!str(settings.llm.model, '') && ids.length) settings.llm.model = ids[0];
+    saveSettings();
+    notify('success', '拉到 ' + ids.length + ' 个模型');
+  } catch (err) {
+    notify('warning', '拉取模型失败：' + String((err && err.message) || err).slice(0, 100));
+  } finally {
+    startBusyTicker();
+    render();
+  }
+}
+
 let lightboxEl = null;
 function closeLightbox() {
   if (lightboxEl && lightboxEl.parentNode) lightboxEl.parentNode.removeChild(lightboxEl);
@@ -3619,16 +3764,56 @@ function viewSettings(st) {
   const lx = lxOf(st);
   const prof = profileOf(st);
   const heat = HEATS[prof.heat] || HEATS.normal;
+  const llm = settings.llm || {};
+  const llmKey = loadLlmKey();
 
   let html = '';
+
+  // 1) 作品设定
   html += '<div class="jr-block jr-profile-card">';
   html += '  <div class="jr-block-title">作品设定</div>';
   html += '  <div class="jr-prof-line"><b>《' + esc(currentTitle(st)) + '》</b> <span class="jr-badge on">' + esc(lx.label) + '</span> <span class="jr-badge on">' + esc(heat.label) + '</span>' + (isConfigured(st) ? '' : ' <span class="jr-badge soon">未设定</span>') + '</div>';
   html += '  <div class="jr-prof-tags">' + (prof.genres.length ? prof.genres.map(g => '<span class="jr-tag">' + esc(g) + '</span>').join('') : '<span class="jr-dim">还没有题材标签</span>') + '</div>';
   html += '  <p class="jr-dim">类型决定论坛分区和用词（一' + esc(lx.unit) + ' / ' + esc(lx.reader) + ' / ' + esc(lx.danmaku) + ' / ' + esc(lx.hiatus) + '），标签会写进提示词。</p>';
   html += '  <div class="jr-row"><button class="jr-btn" data-act="edit-profile">' + (isConfigured(st) ? '修改设定' : '开始设定') + '</button></div>';
+  html += '  <label class="jr-field"><span>作品名（留空则用角色卡名）</span>' +
+    '<input class="jr-input" data-set="mangaTitle" value="' + esc(settings.mangaTitle) + '" placeholder="' + esc(cardName() || '例如：转生成为反派的我') + '"></label>';
   html += '</div>';
 
+  // 2) AI 生成
+  html += '<div class="jr-block">';
+  html += '  <div class="jr-block-title">AI 生成</div>';
+  html += '  <p class="jr-dim">生成读者反响内容用哪个接口：默认<b>跟随酒馆当前连接</b>（不用另外配置）；也可以换成自己的 OpenAI 兼容 API。</p>';
+  html += '  <div class="jr-row jr-llm-sources">';
+  html += '    <label class="jr-check"><input type="radio" name="jr-llm-source" data-set="llm.source" value="tavern"' + (llm.source !== 'custom' ? ' checked' : '') + '><span>跟随酒馆当前连接（默认）</span></label>';
+  html += '    <label class="jr-check"><input type="radio" name="jr-llm-source" data-set="llm.source" value="custom"' + (llm.source === 'custom' ? ' checked' : '') + '><span>自定义 API</span></label>';
+  html += '  </div>';
+  if (llm.source === 'custom') {
+    html += '  <div class="jr-form">';
+    html += '    <label class="jr-field"><span>接口地址（Base URL）</span><input class="jr-input" data-set="llm.baseUrl" value="' + esc(llm.baseUrl) + '" placeholder="https://api.openai.com/v1"></label>';
+    html += '    <label class="jr-field"><span>API 密钥（只存在本机浏览器，不写进设置 / 导出）</span><input class="jr-input" id="jr-llm-key" type="password" autocomplete="off" value="' + esc(llmKey) + '" placeholder="sk-..."></label>';
+    html += '    <label class="jr-field"><span>模型</span><input class="jr-input" data-set="llm.model" list="jr-llm-models" value="' + esc(llm.model) + '" placeholder="gpt-4o"></label>';
+    html += '    <datalist id="jr-llm-models">' + arr(ui.llmModels).map(m => '<option value="' + esc(m) + '"></option>').join('') + '</datalist>';
+    html += '    <div class="jr-row"><button class="jr-btn jr-mini" data-act="llm-models">拉取模型</button></div>';
+    html += '  </div>';
+  }
+  html += '  <label class="jr-check"><input type="checkbox" data-set="usePreset"' + (settings.usePreset ? ' checked' : '') + '><span>使用当前预设生成（默认用干净上下文，JSON 更稳）</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="compact"' + (settings.compact ? ' checked' : '') + '><span>精简生成（帖子和弹幕更少，省 token）</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="realismCheck"' + (settings.realismCheck ? ' checked' : '') + '><span>活人感质检（检查短帖比例、跑题帖、重复句式等，不达标会在本话页提示）</span></label>';
+  html += '</div>';
+
+  // 3) 更新与弹幕
+  html += '<div class="jr-block">';
+  html += '  <div class="jr-block-title">更新与弹幕</div>';
+  html += '  <label class="jr-field"><span>更新节奏</span><select class="jr-select" data-set="pace">' + paceOpts + '</select></label>';
+  html += '  <label class="jr-field"><span>' + esc(lx.hiatus) + '概率：<b id="jr-hiatus-val">' + settings.hiatusChance + '%</b></span>' +
+    '<input class="jr-range" type="range" min="0" max="30" step="1" data-set="hiatusChance" value="' + settings.hiatusChance + '"></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="autoUpdate"' + (settings.autoUpdate ? ' checked' : '') + '><span>自动更新（按周更节奏 + 剧情线索触发）</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="danmakuAnim"' + (settings.danmakuAnim ? ' checked' : '') + '><span>弹幕滚动动画</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="postToChat"' + (settings.postToChat ? ' checked' : '') + '><span>更新时在聊天里留一条公告</span></label>';
+  html += '</div>';
+
+  // 4) 平台与扩展
   html += '<div class="jr-block jr-pf-entry">';
   html += '  <div class="jr-block-title">平台与扩展</div>';
   html += '  <p class="jr-dim">默认只启用「萝卜王」。其他平台（LOFTER / AO3 / Pixiv / X）、跨平台链接、翻译显示、生成档位、图片生成 API 都在<b>平台管理页</b>里设置。</p>';
@@ -3636,23 +3821,7 @@ function viewSettings(st) {
   html += '  <p class="jr-dim jr-pad-top">当前启用：' + esc(enabledPlatformNames()) + '<br>跨平台链接：' + (settings.crossLinks ? '开' : '关（默认）') + ' · 图片生成：' + (settings.imageGen.enabled ? '开' : '关') + '</p>';
   html += '</div>';
 
-  html += '<div class="jr-form">';
-  html += '  <label class="jr-field"><span>作品名（留空则用角色卡名）</span>' +
-    '<input class="jr-input" data-set="mangaTitle" value="' + esc(settings.mangaTitle) + '" placeholder="' + esc(cardName() || '例如：转生成为反派的我') + '"></label>';
-
-  html += '  <label class="jr-field"><span>更新节奏</span><select class="jr-select" data-set="pace">' + paceOpts + '</select></label>';
-
-  html += '  <label class="jr-field"><span>' + esc(lx.hiatus) + '概率：<b id="jr-hiatus-val">' + settings.hiatusChance + '%</b></span>' +
-    '<input class="jr-range" type="range" min="0" max="30" step="1" data-set="hiatusChance" value="' + settings.hiatusChance + '"></label>';
-
-  html += '  <label class="jr-check"><input type="checkbox" data-set="autoUpdate"' + (settings.autoUpdate ? ' checked' : '') + '><span>自动更新（按周更节奏 + 剧情线索触发）</span></label>';
-  html += '  <label class="jr-check"><input type="checkbox" data-set="danmakuAnim"' + (settings.danmakuAnim ? ' checked' : '') + '><span>弹幕滚动动画</span></label>';
-  html += '  <label class="jr-check"><input type="checkbox" data-set="usePreset"' + (settings.usePreset ? ' checked' : '') + '><span>使用当前预设生成（默认用干净上下文，JSON 更稳）</span></label>';
-  html += '  <label class="jr-check"><input type="checkbox" data-set="postToChat"' + (settings.postToChat ? ' checked' : '') + '><span>更新时在聊天里留一条公告</span></label>';
-  html += '  <label class="jr-check"><input type="checkbox" data-set="compact"' + (settings.compact ? ' checked' : '') + '><span>精简生成（帖子和弹幕更少，省 token，适合回复长度受限的预设）</span></label>';
-  html += '  <label class="jr-check"><input type="checkbox" data-set="realismCheck"' + (settings.realismCheck ? ' checked' : '') + '><span>活人感质检（检查短帖比例、跑题帖、重复句式等，不达标会在本话页提示）</span></label>';
-  html += '</div>';
-
+  // 5) 数据
   html += '<div class="jr-block"><div class="jr-block-title">数据</div>';
   html += '  <div class="jr-row">';
   html += '    <button class="jr-btn" data-act="export">导出反响 JSON</button>';
@@ -3661,6 +3830,7 @@ function viewSettings(st) {
   html += '  <p class="jr-dim jr-pad-top">共收录 ' + (st.chapters ? st.chapters.length : 0) + ' 话。数据保存在当前聊天的元数据 <code>' + CHAT_KEY + '</code> 中（按聊天保存）。</p>';
   html += '</div>';
 
+  // 6) 使用提示
   html += '<div class="jr-block"><div class="jr-block-title">使用提示</div>';
   html += '  <ul class="jr-tips">';
   html += '    <li>「更新一话」会调用一次 AI 生成，建议手动更新一次后再开自动。</li>';
@@ -3788,7 +3958,9 @@ function viewPlatforms() {
   html += '  <div class="jr-form">';
   html += '    <label class="jr-field"><span>接口地址（Base URL）</span><input class="jr-input" data-set="imageGen.baseUrl" value="' + esc(ig.baseUrl) + '" placeholder="https://api.openai.com/v1"></label>';
   html += '    <label class="jr-field"><span>API 密钥（只存在本机浏览器，不写进聊天数据 / 设置 / 导出）</span><input class="jr-input" id="jr-img-key" type="password" autocomplete="off" value="' + esc(key) + '" placeholder="sk-..."></label>';
-  html += '    <label class="jr-field"><span>模型</span><input class="jr-input" data-set="imageGen.model" value="' + esc(ig.model) + '" placeholder="gpt-image-1"></label>';
+  html += '    <label class="jr-field"><span>模型</span><input class="jr-input" data-set="imageGen.model" list="jr-img-models" value="' + esc(ig.model) + '" placeholder="gpt-image-1"></label>';
+  html += '    <datalist id="jr-img-models">' + arr(ui.imageModels).map(m => '<option value="' + esc(m) + '"></option>').join('') + '</datalist>';
+  html += '    <div class="jr-row"><button class="jr-btn jr-mini" data-act="img-models">拉取模型</button></div>';
   html += '    <label class="jr-field"><span>尺寸</span><select class="jr-select" data-set="imageGen.size">';
   ['1024x1024', '1024x1536', '1536x1024'].forEach(s => {
     html += '<option value="' + s + '"' + (ig.size === s ? ' selected' : '') + '>' + s + '</option>';
@@ -3883,6 +4055,10 @@ function onRootClick(e) {
     settings.imageGen.negative = DEFAULT_IMAGE_NEGATIVE;
     saveSettings();
     render();
+  } else if (act === 'img-models') {
+    fetchImageModels();
+  } else if (act === 'llm-models') {
+    fetchLlmModels();
   } else if (act === 'refresh') {
     state = loadState() || state || freshState();
     render();
@@ -3954,6 +4130,12 @@ function onRootChange(e) {
   // 生图 API 密钥：单独存 localStorage，不进 settings
   if (el.id === 'jr-img-key') {
     saveImageKey((el.value || '').trim());
+    return;
+  }
+
+  // 文本生成（自定义 API）密钥：单独存 localStorage，不进 settings
+  if (el.id === 'jr-llm-key') {
+    saveLlmKey((el.value || '').trim());
     return;
   }
 
