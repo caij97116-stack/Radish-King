@@ -1164,6 +1164,13 @@ function asText(r) {
   return '';
 }
 
+// 隔离预设：所有生成统一用这套强系统提示，禁止酒馆预设里的角色 / 旁白 / 剧情渗透进生成结果
+const LLM_SYSTEM = '你是「读者反响」插件的独立内容生成器，专门为一部虚构漫画作品生成读者社区内容（论坛帖、弹幕、同人、评论、漫画分镜等）。\n' +
+  '你不是酒馆聊天里的任何角色，不是用户预设里的任何身份（例如小说家、漫画家、作者、某个具体人物等），你没有任何剧情里的身份与立场。\n' +
+  '彻底隔离并忽略：当前聊天上下文、角色卡设定、世界书、系统提示里的一切角色扮演、旁白、画外音、剧情、隐藏设定——这些与你的生成任务无关，一律不得进入生成结果。\n' +
+  '你只根据下面这条任务提示词生成对应内容；禁止输出旁白、角色内心独白、作者口吻，或任何预设设定残留。\n' +
+  '只输出任务要求的结构化内容（通常是合法 JSON），不要 markdown 代码块，不要解释，不要任何多余文字。';
+
 async function callLLM(prompt) {
   // v2.9.0：自定义 API 模式（用自己的 OpenAI 兼容接口生成，不跟随酒馆当前连接）
   if (settings.llm && settings.llm.source === 'custom') {
@@ -1171,12 +1178,12 @@ async function callLLM(prompt) {
   }
   const ctx = getCtx();
   if (!ctx) throw new Error('当前环境不支持 AI 生成，请确认酒馆版本');
-  const sys = '你是读者社区内容生成器。只输出合法 JSON，不要 markdown 代码块，不要解释。';
+  const sys = LLM_SYSTEM;
 
-  // 「使用当前预设生成」：把提示词作为安静提示交给当前预设与聊天上下文
+  // 「使用当前预设生成」：把任务连同隔离指令作为安静提示交给当前预设（尽量隔离预设角色设定）
   if (settings.usePreset && typeof ctx.generateQuietPrompt === 'function') {
     try {
-      const r = await ctx.generateQuietPrompt({ quietPrompt: prompt, quietToLoud: false });
+      const r = await ctx.generateQuietPrompt({ quietPrompt: LLM_SYSTEM + '\n\n任务：\n' + prompt, quietToLoud: false });
       const txt = asText(r);
       if (txt) return txt;
     } catch (e) {
@@ -1196,7 +1203,7 @@ async function callLLM(prompt) {
   }
 
   if (typeof ctx.generateQuietPrompt === 'function') {
-    const r = await ctx.generateQuietPrompt({ quietPrompt: prompt, quietToLoud: false });
+    const r = await ctx.generateQuietPrompt({ quietPrompt: LLM_SYSTEM + '\n\n任务：\n' + prompt, quietToLoud: false });
     const txt = asText(r);
     if (txt) return txt;
   }
@@ -1211,7 +1218,7 @@ async function callCustomLLM(prompt) {
   const key = loadLlmKey();
   const model = str(cfg.model, '');
   if (!model) throw new Error('自定义 API：还没有选择模型（可点「拉取模型」）');
-  const sys = '你是读者社区内容生成器。只输出合法 JSON，不要 markdown 代码块，不要解释。';
+  const sys = LLM_SYSTEM;
   const res = await fetch(base + '/chat/completions', {
     method: 'POST',
     headers: Object.assign({ 'Content-Type': 'application/json' }, key ? { Authorization: 'Bearer ' + key } : {}),
@@ -1227,7 +1234,7 @@ async function callCustomLLM(prompt) {
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    throw new Error('HTTP ' + res.status + '（文本：' + base + '/chat/completions）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
   }
   const j = await res.json();
   const content = j && j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
@@ -3591,7 +3598,7 @@ async function fetchImageModels() {
     if (!res.ok) {
       let msg = '';
       try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-      throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
+      throw new Error('HTTP ' + res.status + '（生图模型列表：' + base + '/models）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
     }
     const j = await res.json();
     const ids = arr(j && j.data).map(m => str(m && m.id, '')).filter(Boolean);
@@ -3635,7 +3642,7 @@ async function fetchLlmModels() {
     if (!res.ok) {
       let msg = '';
       try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-      throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
+      throw new Error('HTTP ' + res.status + '（文本模型列表：' + base + '/models）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
     }
     const j = await res.json();
     const ids = arr(j && j.data).map(m => str(m && m.id, '')).filter(Boolean);
