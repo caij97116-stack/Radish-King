@@ -177,6 +177,12 @@ const PLATFORMS = [
     tokenHint: '约 2.5~4k tokens/话',
   },
   {
+    id: 'manga', name: '漫画', color: '#c98a1b', defaultEnabled: false, status: 'ready', noLang: true,
+    intro: '漫画生图：把本话剧情浓缩成分镜漫画页',
+    langNote: '—',
+    tokenHint: '按页数生图（可选）',
+  },
+  {
     id: 'lofter', name: 'LOFTER', color: '#00b96b', defaultEnabled: false, status: 'ready',
     intro: '同人创作社区：同人文、同人图',
     langNote: '中文为主，可夹英文 / 日文',
@@ -236,6 +242,24 @@ const GENERATION_LEVELS = {
   rich: '丰富 · 加剧情切片与回复链扩展',
 };
 
+// v2.11.0：漫画生图板块 —— 画风预设 / 配色模式 / 生成时机（复用现有生图 API 配置，不另加一套）
+const MANGA_STYLES = {
+  shoujoRetro: '日漫古早（守护甜心）',
+  guomanRetro: '国漫古早（斗罗大陆 / 知音漫客）',
+  western: '美漫',
+  custom: '自定义',
+};
+const MANGA_PALETTES = {
+  full: '全彩',
+  bicolor: '全黑白',
+  cover: '封面彩色 + 内页黑白',
+  auto: '自动（按漫画类型决定）',
+};
+const MANGA_TIMINGS = {
+  follow: '跟随萝卜王「更新」同时生成',
+  manual: '单独生成（手动触发）',
+};
+
 const DEFAULT_SETTINGS = {
   mangaTitle: '',
   autoUpdate: true,
@@ -247,7 +271,7 @@ const DEFAULT_SETTINGS = {
   compact: false,
   maxContextChars: 1800,
   // v2.1.0 新增
-  platforms: { radish: true, lofter: false, ao3: false, pixiv: false, x: false },
+  platforms: { radish: true, lofter: false, ao3: false, pixiv: false, x: false, manga: false },
   generationLevel: 'standard',
   crossLinks: false,             // 跨平台链接：默认关闭，在平台管理页手动开启
   showTranslationDefault: false, // 译文默认收起，点每条内容的「译」按钮才展开
@@ -275,6 +299,14 @@ const DEFAULT_SETTINGS = {
     source: 'tavern',
     baseUrl: '',
     model: '',
+  },
+  // v2.11.0：漫画生图板块（默认关闭，见 platforms.manga）——画风 / 配色 / 生成时机；古风题材自动套用国漫古早的古风变体
+  manga: {
+    style: 'shoujoRetro',   // 画风：shoujoRetro / guomanRetro / western / custom
+    customStyle: '',        // 自定义画风（英文提示词，style=custom 时生效）
+    palette: 'full',        // 配色：full 全彩 / bicolor 全黑白 / cover 封面彩+内页黑白 / auto 自动
+    timing: 'follow',       // 生成时机：follow 跟随更新 / manual 单独生成
+    pages: 4,               // 每话页数（1~10）
   },
 };
 
@@ -478,7 +510,7 @@ function mergeNestedDefaults(target, defaults) {
 }
 
 function loadSettings() {
-  const out = Object.assign({}, DEFAULT_SETTINGS, { platforms: Object.assign({}, DEFAULT_SETTINGS.platforms), imageGen: Object.assign({}, DEFAULT_SETTINGS.imageGen), platformLang: Object.assign({}, DEFAULT_SETTINGS.platformLang), llm: Object.assign({}, DEFAULT_SETTINGS.llm) });
+  const out = Object.assign({}, DEFAULT_SETTINGS, { platforms: Object.assign({}, DEFAULT_SETTINGS.platforms), imageGen: Object.assign({}, DEFAULT_SETTINGS.imageGen), platformLang: Object.assign({}, DEFAULT_SETTINGS.platformLang), llm: Object.assign({}, DEFAULT_SETTINGS.llm), manga: Object.assign({}, DEFAULT_SETTINGS.manga) });
   try {
     const ctx = getCtx();
     const store = ctx && ctx.extensionSettings;
@@ -506,7 +538,7 @@ function loadSettings() {
   out.hiatusChance = clamp(out.hiatusChance, 0, 40);
   out.maxContextChars = clamp(out.maxContextChars, 600, 6000);
   // 嵌套设置补默认值 + 校正
-  mergeNestedDefaults(out, { platforms: DEFAULT_SETTINGS.platforms, imageGen: DEFAULT_SETTINGS.imageGen, platformLang: DEFAULT_SETTINGS.platformLang, llm: DEFAULT_SETTINGS.llm });
+  mergeNestedDefaults(out, { platforms: DEFAULT_SETTINGS.platforms, imageGen: DEFAULT_SETTINGS.imageGen, platformLang: DEFAULT_SETTINGS.platformLang, llm: DEFAULT_SETTINGS.llm, manga: DEFAULT_SETTINGS.manga });
   // 萝卜王固定启用
   out.platforms.radish = true;
   // v2.7.0：其他平台语言（默认全中文）+ 生图数量设置
@@ -514,6 +546,12 @@ function loadSettings() {
   Object.keys(DEFAULT_SETTINGS.platformLang).forEach(k => { out.platformLang[k] = normPlatformLang(out.platformLang[k]); });
   normImageGenCount(out.imageGen);
   out.llm.source = out.llm.source === 'custom' ? 'custom' : 'tavern';
+  // v2.11.0：漫画板块设置归一化
+  if (!MANGA_STYLES[out.manga.style]) out.manga.style = 'shoujoRetro';
+  if (!MANGA_PALETTES[out.manga.palette]) out.manga.palette = 'full';
+  out.manga.timing = out.manga.timing === 'manual' ? 'manual' : 'follow';
+  out.manga.customStyle = str(out.manga.customStyle, '');
+  out.manga.pages = clamp(Math.round(num(out.manga.pages, 4)) || 4, 1, 10);
   if (!GENERATION_LEVELS[out.generationLevel]) out.generationLevel = 'standard';
   if (!IMAGE_STYLES[out.imageGen.style]) out.imageGen.style = 'cel';
   if (!out.imageGen.template) out.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
@@ -633,7 +671,7 @@ function saveSettings() {
 let state = null;
 
 function defaultPlatforms() {
-  const p = Object.assign({ radish: true, lofter: false, ao3: false, pixiv: false, x: false }, settings.platforms || {});
+  const p = Object.assign({ radish: true, lofter: false, ao3: false, pixiv: false, x: false, manga: false }, settings.platforms || {});
   p.radish = true;
   return p;
 }
@@ -2811,8 +2849,9 @@ function chapterPlatformItems(c, pf) {
   return [];
 }
 
-const PF_WIN_ORDER = ['lofter', 'x', 'ao3', 'pixiv'];
+const PF_WIN_ORDER = ['manga', 'lofter', 'x', 'ao3', 'pixiv'];
 const PF_WIN_META = {
+  manga: { logo: '漫画', sub: '分镜漫画' },
   lofter: { logo: 'LOFTER', sub: '同人社区' },
   x: { logo: 'X', sub: '实时时间线' },
   ao3: { logo: 'AO3', sub: 'Archive of Our Own' },
@@ -2913,7 +2952,7 @@ function pfWinHTML(pf, st) {
   if (!st || !st.chapters || !st.chapters.length || !c) {
     body = '<div class="jr-dim jr-pad">还没有内容：先在萝卜王面板里更新一话，这里会同步出现该平台的内容。</div>';
   } else {
-    const view = pf === 'lofter' ? viewLofter : pf === 'x' ? viewX : pf === 'ao3' ? viewAo3 : viewPixiv;
+    const view = pf === 'manga' ? viewManga : pf === 'lofter' ? viewLofter : pf === 'x' ? viewX : pf === 'ao3' ? viewAo3 : viewPixiv;
     body = '<div class="jr-pf-view jr-pf-view-' + pf + '">' + view(st, c) + '</div>';
   }
   return head + '<div class="jr-body jr-pf-win-body">' + body + '</div>';
@@ -3674,6 +3713,22 @@ function viewPixiv(st, c) {
   return html;
 }
 
+// ---------- 漫画（漫画生图板块）视图 ----------
+function viewManga(st, c) {
+  c = c || currentChapter(st);
+  if (!c) return emptyHTML();
+  const mg = settings.manga || {};
+  let html = '';
+  html += '<div class="jr-manga-wrap">';
+  html += '  <div class="jr-manga-setup">';
+  html += '    <div class="jr-manga-setup-title">漫画生图 · 板块已就绪</div>';
+  html += '    <p class="jr-dim">画风：' + esc(MANGA_STYLES[mg.style] || mg.style) + ' · 配色：' + esc(MANGA_PALETTES[mg.palette] || mg.palette) + ' · 生成时机：' + esc(MANGA_TIMINGS[mg.timing] || mg.timing) + ' · 每话 ' + (mg.pages || 4) + ' 页</p>';
+  html += '  </div>';
+  html += '  <div class="jr-manga-placeholder">🖌️ 分镜漫画生成正在接入中——正式版会把本话剧情浓缩成分镜漫画页显示在这里。</div>';
+  html += '</div>';
+  return html;
+}
+
 function renderPost(p, idx, c) {
   const color = boardColor(p.board);
   const hot = p.likes >= 600;
@@ -3889,18 +3944,47 @@ function viewPlatforms() {
     html += '    </label>';
     html += '  </div>';
     html += '  <div class="jr-pf-intro">' + esc(p.intro) + '</div>';
-    html += '  <div class="jr-pf-meta"><span>语言：' + esc(p.locked ? p.langNote : '默认全中文（可在下方切换）') + '</span><span>' + esc(p.tokenHint) + '</span></div>';
+    html += '  <div class="jr-pf-meta"><span>' + (p.noLang ? '内容：分镜漫画（生图，复用图片生成 API）' : ('语言：' + esc(p.locked ? p.langNote : '默认全中文（可在下方切换）'))) + '</span><span>' + esc(p.tokenHint) + '</span></div>';
     if (!p.locked && p.status === 'ready') {
-      // v2.7.0：每个平台单独选内容语言（全中文 / 中日英混杂 / 其他语言混杂；非中文一律附中文译文）
-      const lang = normPlatformLang(settings.platformLang && settings.platformLang[p.id]);
-      html += '  <div class="jr-row jr-pf-langrow">';
-      html += '    <label class="jr-field jr-pf-lang"><span>内容语言</span><select class="jr-select" data-set="platformLang.' + esc(p.id) + '"' + (on ? '' : ' disabled') + '>';
-      Object.keys(PLATFORM_LANGS).forEach(k => {
-        html += '<option value="' + k + '"' + (lang === k ? ' selected' : '') + '>' + esc(PLATFORM_LANGS[k]) + '</option>';
-      });
-      html += '    </select></label>';
-      html += '    <span class="jr-dim jr-pf-lang-tip">' + (lang === 'zh' ? '全中文（默认）' : '非中文内容都会附中文译文') + '</span>';
-      html += '  </div>';
+      if (p.noLang) {
+        // v2.11.0：漫画板块专属设置（画风 / 配色 / 生成时机 / 页数），复用生图 API，不设内容语言
+        const mg = settings.manga || {};
+        html += '  <div class="jr-imgmode jr-manga-settings">';
+        html += '    <div class="jr-imgmode-title">漫画生图设置</div>';
+        html += '    <div class="jr-row" style="gap:8px;flex-wrap:wrap;">';
+        html += '      <label class="jr-field jr-pf-lang"><span>画风</span><select class="jr-select" data-set="manga.style"' + (on ? '' : ' disabled') + '>';
+        Object.keys(MANGA_STYLES).forEach(k => {
+          html += '<option value="' + k + '"' + (mg.style === k ? ' selected' : '') + '>' + esc(MANGA_STYLES[k]) + '</option>';
+        });
+        html += '      </select></label>';
+        html += '      <label class="jr-field jr-pf-lang"><span>配色</span><select class="jr-select" data-set="manga.palette"' + (on ? '' : ' disabled') + '>';
+        Object.keys(MANGA_PALETTES).forEach(k => {
+          html += '<option value="' + k + '"' + (mg.palette === k ? ' selected' : '') + '>' + esc(MANGA_PALETTES[k]) + '</option>';
+        });
+        html += '      </select></label>';
+        html += '      <label class="jr-field jr-pf-lang"><span>生成时机</span><select class="jr-select" data-set="manga.timing"' + (on ? '' : ' disabled') + '>';
+        Object.keys(MANGA_TIMINGS).forEach(k => {
+          html += '<option value="' + k + '"' + (mg.timing === k ? ' selected' : '') + '>' + esc(MANGA_TIMINGS[k]) + '</option>';
+        });
+        html += '      </select></label>';
+        html += '      <label class="jr-field jr-pf-lang"><span>每话页数</span><input class="jr-input" type="number" min="1" max="10" step="1" data-set="manga.pages" value="' + (mg.pages || 4) + '"' + (on ? '' : ' disabled') + '></label>';
+        html += '    </div>';
+        if (mg.style === 'custom') {
+          html += '    <label class="jr-field"><span>自定义画风（英文提示词）</span><input class="jr-input" data-set="manga.customStyle" value="' + esc(mg.customStyle || '') + '" placeholder="例：retro Chinese manhua style, ink wash..."' + (on ? '' : ' disabled') + '></label>';
+        }
+        html += '  </div>';
+      } else {
+        // v2.7.0：每个平台单独选内容语言（全中文 / 中日英混杂 / 其他语言混杂；非中文一律附中文译文）
+        const lang = normPlatformLang(settings.platformLang && settings.platformLang[p.id]);
+        html += '  <div class="jr-row jr-pf-langrow">';
+        html += '    <label class="jr-field jr-pf-lang"><span>内容语言</span><select class="jr-select" data-set="platformLang.' + esc(p.id) + '"' + (on ? '' : ' disabled') + '>';
+        Object.keys(PLATFORM_LANGS).forEach(k => {
+          html += '<option value="' + k + '"' + (lang === k ? ' selected' : '') + '>' + esc(PLATFORM_LANGS[k]) + '</option>';
+        });
+        html += '    </select></label>';
+        html += '    <span class="jr-dim jr-pf-lang-tip">' + (lang === 'zh' ? '全中文（默认）' : '非中文内容都会附中文译文') + '</span>';
+        html += '  </div>';
+      }
     }
     if (!p.locked && on && p.status === 'ready') {
       html += '  <div class="jr-row jr-pf-openrow"><button class="jr-btn jr-mini" data-act="open-pfwin" data-pfopen="' + esc(p.id) + '">' + (ui.pfWin[p.id] ? '关闭 ' : '打开 ') + esc(p.name) + ' 独立窗口</button></div>';

@@ -853,10 +853,12 @@
   box-shadow: 0 18px 50px rgba(0, 0, 0, .45);
   max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
 }
+#jr-pf-win-manga { border-color: #b0780e; background: #fdfaf2; }
 #jr-pf-win-lofter { border-color: #009a58; background: #f4fbf7; }
 #jr-pf-win-x { border-color: #2f3336; background: #000; }
 #jr-pf-win-ao3 { border-color: #7a0000; background: #fbf6f6; }
 #jr-pf-win-pixiv { border-color: #0074d4; background: #f4faff; }
+#jr-pf-win-manga .jr-body { background: #fdfaf2; }
 #jr-pf-win-lofter .jr-body { background: #f4fbf7; }
 #jr-pf-win-x .jr-body { background: #000; }
 #jr-pf-win-ao3 .jr-body { background: #fbf6f6; }
@@ -882,6 +884,8 @@
 }
 .jr-pf-win-btn:hover { background: rgba(0, 0, 0, .3); }
 
+#jr-pf-win-manga .jr-pf-win-head { background: linear-gradient(135deg, #e0a63c 0%, #c98a1b 55%, #a87710 100%); }
+#jr-pf-win-manga .jr-pf-win-logo { font-weight: 900; letter-spacing: 4px; }
 #jr-pf-win-lofter .jr-pf-win-head { background: linear-gradient(135deg, #16c47a 0%, #00b96b 55%, #009a58 100%); }
 #jr-pf-win-lofter .jr-pf-win-logo { letter-spacing: 2px; font-size: 17px; }
 #jr-pf-win-x .jr-pf-win-head { background: #000; border-bottom: 1px solid #2f3336; }
@@ -895,6 +899,16 @@
 #jr-pf-win-ao3 .jr-pf-win-sub { font-style: italic; }
 #jr-pf-win-pixiv .jr-pf-win-head { background: linear-gradient(135deg, #2aa8ff 0%, #0096fa 55%, #0074d4 100%); }
 #jr-pf-win-pixiv .jr-pf-win-logo { font-size: 20px; letter-spacing: .5px; }
+
+/* v2.11.0：漫画生图板块占位页 */
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-wrap { padding: 16px 14px; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-setup {
+  border: 1px solid rgba(176, 120, 14, .22); border-radius: 10px; background: #fbf5e6; padding: 12px 14px; margin-bottom: 14px;
+}
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-setup-title { font-size: 14px; font-weight: 800; color: #8a5c05; margin-bottom: 4px; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-manga-placeholder {
+  border: 2px dashed #e2cf9c; border-radius: 12px; padding: 34px 18px; text-align: center; color: #a08a52; font-size: 13px; line-height: 1.7; background: #fdfaf2;
+}
 
 .jr-pf-openrow { margin-top: 6px; }
 
