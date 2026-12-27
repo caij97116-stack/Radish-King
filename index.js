@@ -3148,7 +3148,7 @@ function mediaKey(platform, id) {
 function findMediaItem(c, platform, id) {
   return chapterPlatformItems(c, platform).filter(it => it.id === id)[0] || null;
 }
-function artHTML(c, platform, item) {
+function artHTML(c, platform, item, descText) {
   if (!item) return '';
   if (item.imageData) {
     return '<div class="jr-art jr-art-imgwrap" data-item-id="' + esc(item.id) + '"><img class="jr-art-img" data-act="open-img" data-src="' + esc(item.imageData) + '" src="' + esc(item.imageData) + '" alt="' + (platform === 'lofter' ? '同人图' : '配图') + '"></div>';
@@ -3158,6 +3158,14 @@ function artHTML(c, platform, item) {
   const onDemand = ig.mode !== 'batch';   // 默认按需；老数据没有 mode 字段也按需
   if (onDemand && ig.enabled && item.imagePrompt) {
     return '<div class="jr-art jr-art-genwrap"><button class="jr-btn jr-mini jr-gen-img" data-act="gen-image" data-pf="' + esc(platform) + '" data-id="' + esc(item.id) + '" data-no="' + (c && c.no ? esc(c.no) : '') + '">🖼 生成配图</button></div>';
+  }
+  // v2.10.0：没有图时显示「图片描述卡片」——用文字描述这幅图的内容，避免同人图/配图区域空着
+  const desc = str(descText, '');
+  const promptLine = item.imagePrompt ? '<div class="jr-art-ph-prompt">画面：' + esc(item.imagePrompt) + '</div>' : '';
+  if (desc || promptLine) {
+    return '<div class="jr-art jr-art-ph"><div class="jr-art-ph-icon">🖼️</div>' +
+      (desc ? '<div class="jr-art-ph-text">' + escBr(desc) + '</div>' : '') +
+      promptLine + '</div>';
   }
   return '';
 }
@@ -3408,8 +3416,9 @@ function viewLofter(st, c) {
     html += '  <div class="jr-lf-head"><span class="jr-avatar" style="background:' + avatarColor(p.author) + '">' + avatarOf(p.author) + '</span>' +
       '<div class="jr-lf-who"><div class="jr-author">' + esc(p.author) + '</div><div class="jr-post-sub">' + (p.type === 'art' ? '同人图' : '同人文') + ' · ❤ ' + fmtLikes(p.likes) + '</div></div></div>';
     html += '  <h3 class="jr-lf-title">' + esc(p.title) + '</h3>';
-    if (p.type === 'art' || p.imagePrompt || p.imageData) html += artHTML(c, 'lofter', p);
-    if (p.body) html += '  <div class="jr-lf-body">' + escBr(p.body) + '</div>';
+    const lfIsArt = (p.type === 'art' || !!p.imagePrompt);
+    if (lfIsArt || p.imageData) html += artHTML(c, 'lofter', p, lfIsArt ? p.body : '');
+    if (!lfIsArt && p.body) html += '  <div class="jr-lf-body">' + escBr(p.body) + '</div>';
     if (p.tags && p.tags.length) html += '  <div class="jr-tags">' + p.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
     html += zhHTML(p, 'lofter:' + p.id);
     html += linksHTML(c, p);
@@ -3443,7 +3452,7 @@ function viewX(st, c) {
       '<div class="jr-post-sub">' + (t.time ? esc(t.time) + ' · ' : '') + 'X</div></div></div>';
     html += '  <div class="jr-x-body">' + escBr(t.body) + '</div>';
     html += zhHTML(t, 'x:' + t.id);
-    if (t.imagePrompt || t.imageData) html += artHTML(c, 'x', t);
+    if (t.imagePrompt || t.imageData) html += artHTML(c, 'x', t, '');
     html += '  <div class="jr-x-actions"><span>💬 ' + fmtLikes(t.replies ? t.replies.length : 0) + '</span><span>🔁 ' + fmtLikes(t.retweets) + '</span><span>❤ ' + fmtLikes(t.likes) + '</span></div>';
     html += linksHTML(c, t);
     if (t.replies && t.replies.length) {
@@ -3644,8 +3653,9 @@ function viewPixiv(st, c) {
       html += lockHTML(c, w, 'pixiv');
     } else {
       if (w.lock) html += '  <div class="jr-unlocked-row">' + unlockedTag(w) + '</div>';
-      if (w.type === 'illust' || w.imagePrompt || w.imageData) html += artHTML(c, 'pixiv', w);
-      if (w.caption) html += '  <div class="jr-px-caption">' + escBr(w.caption) + '</div>';
+      const pxHasImg = (w.type === 'illust' || !!w.imagePrompt || !!w.imageData);
+      if (pxHasImg) html += artHTML(c, 'pixiv', w, w.caption);
+      if (w.caption && !pxHasImg) html += '  <div class="jr-px-caption">' + escBr(w.caption) + '</div>';
       if (w.body) html += '  <div class="jr-px-body">' + escBr(w.body) + '</div>';
       if (w.tags && w.tags.length) html += '  <div class="jr-tags">' + w.tags.map(t => '<span class="jr-tag">' + esc(t) + '</span>').join('') + '</div>';
       html += zhHTML(w, 'pixiv:' + w.id);

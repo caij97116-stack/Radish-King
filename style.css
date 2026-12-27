@@ -535,11 +535,13 @@
 
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-art { margin: 6px 0; border-radius: 8px; overflow: hidden; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-ph {
-  border: 1px dashed #c9bfa8; background: #fbf6ea; padding: 10px 8px; text-align: center; font-size: 12px; color: #6b665b;
+  border: 1px solid rgba(0, 0, 0, .06); border-radius: 10px;
+  background: linear-gradient(135deg, #f7f5f0 0%, #efeae0 100%);
+  padding: 14px 12px; text-align: center; font-size: 12px; color: #5f5a50;
 }
-:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-ph-icon { font-size: 22px; line-height: 1.2; }
-:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-ph-text { margin: 2px 0 4px; }
-:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-ph-prompt { font-size: 10px; color: #8a8478; word-break: break-word; margin-bottom: 6px; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-ph-icon { font-size: 24px; line-height: 1.1; opacity: .55; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-ph-text { margin: 6px 0 2px; color: #4a453c; line-height: 1.55; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-ph-prompt { font-size: 10px; color: #9a9488; word-break: break-word; margin-top: 6px; font-style: italic; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-err { margin-top: 4px; font-size: 11px; color: #c0392b; word-break: break-word; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-imgwrap { background: #f6f1e4; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-img { display: block; max-width: 100%; max-height: 360px; margin: 0 auto; cursor: zoom-in; }
@@ -919,3 +921,92 @@
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-imgcount-range { display: flex; gap: 8px; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-imgcount-range .jr-field { flex: 1 1 0; min-width: 0; margin-bottom: 4px; }
 :is(#jump-reader-hub-v2, .jr-pf-win) .jr-imgcount .jr-field { margin-bottom: 4px; }
+
+/* ============================================================
+ * v2.10.0：通用动效层（轻量流畅）—— 卡片上浮 / hover 过渡 / 灯箱与窗口开合
+ * ============================================================ */
+
+/* 卡片 hover 上浮 + 阴影（全平台帖子 / 卡片） */
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-post,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-lf-card,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-x-card,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-ao3-card,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-px-card,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-chapter {
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-post:hover,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-lf-card:hover,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-x-card:hover,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-ao3-card:hover,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-px-card:hover,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-chapter:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, .09);
+}
+
+/* 按钮：hover 上浮 + 按下微缩（配合已有背景过渡） */
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-btn:hover { transform: translateY(-1px); }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-btn:active { transform: translateY(0) scale(.97); }
+
+/* 头像 / 标签 / 图片：轻微缩放反馈 */
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-avatar { transition: transform .18s ease; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-avatar:hover { transform: scale(1.08); }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-tag { transition: background .15s ease, color .15s ease, transform .15s ease; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-tag:hover { transform: translateY(-1px); }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-img { transition: transform .25s ease, filter .25s ease; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-img:hover { transform: scale(1.02); }
+
+/* 评论展开：summary hover 变色 */
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-replies summary { cursor: pointer; transition: color .15s ease, background .15s ease; }
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-replies summary:hover { color: var(--jr-pf-c, #e60012); }
+
+/* 统计数字（点赞 / 转发 / 收藏）hover 视觉反馈 */
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-x-actions span,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-ao3-stats span,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-px-stats span {
+  display: inline-block; transition: color .15s ease, transform .15s ease;
+}
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-x-actions span:hover,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-ao3-stats span:hover,
+:is(#jump-reader-hub-v2, .jr-pf-win) .jr-px-stats span:hover {
+  color: var(--jr-pf-c, #e60012);
+  transform: scale(1.07);
+}
+
+/* 灯箱开合动画 */
+.jr-lightbox { animation: jr-lightbox-in .18s ease; }
+@keyframes jr-lightbox-in { from { opacity: 0; } to { opacity: 1; } }
+.jr-lightbox img { animation: jr-lightbox-zoom .22s ease; }
+@keyframes jr-lightbox-zoom { from { transform: scale(.92); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+
+/* 平台窗口开合动画 */
+.jr-pf-win { animation: jr-pfwin-in .2s ease; }
+@keyframes jr-pfwin-in {
+  from { opacity: 0; transform: scale(.97) translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* 尊重系统「减少动态效果」偏好 */
+@media (prefers-reduced-motion: reduce) {
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-post,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-lf-card,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-x-card,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-ao3-card,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-px-card,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-chapter,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-avatar,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-tag,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-art-img,
+  .jr-lightbox, .jr-lightbox img, .jr-pf-win {
+    transition: none !important; animation: none !important;
+  }
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-post:hover,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-lf-card:hover,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-x-card:hover,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-ao3-card:hover,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-px-card:hover,
+  :is(#jump-reader-hub-v2, .jr-pf-win) .jr-chapter:hover {
+    transform: none;
+  }
+}
