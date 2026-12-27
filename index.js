@@ -305,6 +305,7 @@ const DEFAULT_SETTINGS = {
   manga: {
     style: 'shoujoRetro',   // 画风：shoujoRetro / guomanRetro / western / custom
     customStyle: '',        // 自定义画风（英文提示词，style=custom 时生效）
+    negative: '',           // 漫画专属负面提示词（英文，留空则用生图 API 的负面词）
     palette: 'full',        // 配色：full 全彩 / bicolor 全黑白 / cover 封面彩+内页黑白 / auto 自动
     timing: 'follow',       // 生成时机：follow 跟随更新 / manual 单独生成
     pages: 4,               // 每话页数（1~10）
@@ -552,6 +553,7 @@ function loadSettings() {
   if (!MANGA_PALETTES[out.manga.palette]) out.manga.palette = 'full';
   out.manga.timing = out.manga.timing === 'manual' ? 'manual' : 'follow';
   out.manga.customStyle = str(out.manga.customStyle, '');
+  out.manga.negative = str(out.manga.negative, '');
   out.manga.pages = clamp(Math.round(num(out.manga.pages, 4)) || 4, 1, 10);
   if (!GENERATION_LEVELS[out.generationLevel]) out.generationLevel = 'standard';
   if (!IMAGE_STYLES[out.imageGen.style]) out.imageGen.style = 'cel';
@@ -3541,7 +3543,7 @@ async function generateMangaPage(page, cfg, mg, st, characters) {
   const apiKey = loadImageKey();
   const prompt = mangaPagePrompt(page, mg, st, characters);
   const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: '1024x1536' };
-  const neg = str(cfg.negative, '');
+  const neg = str(mg.negative, '') || str(cfg.negative, '');
   if (neg) body.negative_prompt = neg;
   const res = await fetch(base + '/images/generations', {
     method: 'POST',
@@ -4066,6 +4068,10 @@ function viewManga(st, c) {
   html += '      <label class="jr-field"><span>生成时机</span><select class="jr-select" data-set="manga.timing">' + mangaSelectOptions(MANGA_TIMINGS, mg.timing) + '</select></label>';
   html += '      <label class="jr-field"><span>页数</span><input class="jr-input" type="number" min="1" max="10" step="1" data-set="manga.pages" value="' + (mg.pages || 4) + '"></label>';
   html += '    </div>';
+  if (mg.style === 'custom') {
+    html += '    <label class="jr-field jr-manga-custom"><span>自定义画风（英文提示词）</span><input class="jr-input" data-set="manga.customStyle" value="' + esc(mg.customStyle || '') + '" placeholder="例：Korean manhwa webtoon style, clean linework..."></label>';
+  }
+  html += '    <label class="jr-field jr-manga-custom"><span>负面提示词（英文，可选）</span><input class="jr-input" data-set="manga.negative" value="' + esc(mg.negative || '') + '" placeholder="例：low quality, blurry, extra fingers, realistic photo"></label>';
   html += '    <div class="jr-row jr-pf-openrow"><button class="jr-btn jr-mini" data-act="gen-manga" data-no="' + esc(c.no) + '">' + (hasManga ? '重新生成漫画' : '🖌️ 生成漫画') + '</button>' + (hasManga ? '<span class="jr-dim jr-manga-count">已生成 ' + pages.length + ' 页</span>' : '') + '</div>';
   html += '  </div>';
 
@@ -4328,8 +4334,9 @@ function viewPlatforms() {
         html += '      <label class="jr-field jr-pf-lang"><span>每话页数</span><input class="jr-input" type="number" min="1" max="10" step="1" data-set="manga.pages" value="' + (mg.pages || 4) + '"' + (on ? '' : ' disabled') + '></label>';
         html += '    </div>';
         if (mg.style === 'custom') {
-          html += '    <label class="jr-field"><span>自定义画风（英文提示词）</span><input class="jr-input" data-set="manga.customStyle" value="' + esc(mg.customStyle || '') + '" placeholder="例：retro Chinese manhua style, ink wash..."' + (on ? '' : ' disabled') + '></label>';
+          html += '    <label class="jr-field"><span>自定义画风（英文提示词）</span><input class="jr-input" data-set="manga.customStyle" value="' + esc(mg.customStyle || '') + '" placeholder="例：Korean manhwa webtoon style, clean linework..."' + (on ? '' : ' disabled') + '></label>';
         }
+        html += '    <label class="jr-field"><span>漫画负面提示词（英文，可选）</span><input class="jr-input" data-set="manga.negative" value="' + esc(mg.negative || '') + '" placeholder="例：low quality, blurry, extra fingers, realistic photo"' + (on ? '' : ' disabled') + '></label>';
         html += '  </div>';
       } else {
         // v2.7.0：每个平台单独选内容语言（全中文 / 中日英混杂 / 其他语言混杂；非中文一律附中文译文）
@@ -4634,6 +4641,7 @@ function applySettingChange(el) {
     if (!MANGA_PALETTES[settings.manga.palette]) settings.manga.palette = 'full';
     settings.manga.timing = settings.manga.timing === 'manual' ? 'manual' : 'follow';
     settings.manga.customStyle = str(settings.manga.customStyle, '');
+    settings.manga.negative = str(settings.manga.negative, '');
     settings.manga.pages = clamp(Math.round(num(settings.manga.pages, 4)) || 4, 1, 10);
   }
   saveSettings();
