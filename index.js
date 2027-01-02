@@ -1,5 +1,5 @@
 /**
- * 读者反响 · SillyTavern 扩展  v2.7.0
+ * 读者反响 · SillyTavern 扩展  v2.15.0
  *
  * 是什么：
  *   给「穿进漫画 / 小说 / 短剧、自带读者反响系统」类角色卡用的读者社区模拟器。
@@ -52,7 +52,7 @@
 import { promptLexicon } from './lexicon.js';
 import { mangaLexicon, mangaPalette } from './manga-lexicon.js';
 
-const VERSION = '2.7.0';
+const VERSION = '2.15.0';
 const MODULE_NAME = 'reader_hub';
 const CHAT_KEY = 'jump_reader_hub';        // v2.0.0 的聊天数据键（只读兼容 / 迁移来源）
 const CHAT_KEY_V2 = 'radish_hub';          // v2.1.2 起的新键：萝卜王数据模型 v2
@@ -234,7 +234,21 @@ const IMAGE_STYLES = {
   },
 };
 const DEFAULT_IMAGE_TEMPLATE = '{style}, {prompt}, {extra}, {suffix}';
-const DEFAULT_IMAGE_NEGATIVE = 'lowres, bad anatomy, bad hands, missing fingers, extra digits, fused fingers, worst quality, low quality, jpeg artifacts, signature, watermark, username, text, blurry, photorealistic, realistic, real person, photo, photograph, 3d render, 3d, DSLR, western cartoon, semi-realistic, realistic skin';
+const DEFAULT_IMAGE_NEGATIVE = '(worst quality, low quality:1.4), (bad anatomy:1.2), bad hands, extra fingers, missing fingers, mutated hands, poorly drawn hands, deformed, blurry, photorealistic, realistic, real person, 3d, 3d render, photo, photograph, render, cgi, DSLR, semi-realistic, western cartoon, text, watermark, signature, username, jpeg artifacts, extra limbs, fused fingers';
+
+// 统一生图质量串（按底模切换）：漫画与平台配图共用；通用二次元底模用 quality 词，Pony 系用 score_* 词
+const IMAGE_QUALITY = {
+  general: 'masterpiece, best quality, absurdres, very aesthetic',
+  pony: 'score_9, score_8_up, score_7_up, source_anime, rating_safe',
+};
+// 平台配图气质词（加在最终 prompt 末尾，按平台区分氛围）
+const PLATFORM_IMAGE_MOOD = {
+  lofter: 'soft lighting, gentle expression, romantic atmosphere, clean background',
+  x: 'close-up, simple background',
+  pixiv: 'illustration, detailed background',
+  ao3: 'simple composition',
+  radish: '',
+};
 const IMAGE_KEY_LS = 'radish_image_key';
 const LLM_KEY_LS = 'radish_llm_key';
 const GENERATION_LEVELS = {
@@ -287,6 +301,7 @@ const DEFAULT_SETTINGS = {
     model: '',
     size: '1024x1024',
     style: 'cel',
+    modelTemplate: 'general',      // 生图底模：general 通用二次元 / pony Pony 系（影响质量串与负面）
     extraTags: '',
     template: DEFAULT_IMAGE_TEMPLATE,
     negative: DEFAULT_IMAGE_NEGATIVE,
@@ -558,6 +573,7 @@ function loadSettings() {
   if (!GENERATION_LEVELS[out.generationLevel]) out.generationLevel = 'standard';
   if (!IMAGE_STYLES[out.imageGen.style]) out.imageGen.style = 'cel';
   if (!out.imageGen.template) out.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
+  out.imageGen.modelTemplate = out.imageGen.modelTemplate === 'pony' ? 'pony' : 'general';
   out.crossLinks = !!out.crossLinks;
   out.showTranslationDefault = !!out.showTranslationDefault;
   out.imageGen.enabled = !!out.imageGen.enabled;
@@ -619,11 +635,13 @@ function saveLlmKey(v) {
 }
 
 // 把一条内容的英文画面标签套进提示词模板 → 最终 prompt（不含负面词）
-function buildImagePrompt(imagePrompt, cfg) {
+function buildImagePrompt(imagePrompt, cfg, platform) {
   const c = cfg || settings.imageGen || {};
   const style = IMAGE_STYLES[c.style] || IMAGE_STYLES.cel;
+  const quality = IMAGE_QUALITY[(c.modelTemplate === 'pony') ? 'pony' : 'general'] || IMAGE_QUALITY.general;
+  const mood = PLATFORM_IMAGE_MOOD[platform] || '';
   const tpl = c.template || DEFAULT_IMAGE_TEMPLATE;
-  return tpl
+  const body = tpl
     .replace(/\{style\}/g, style.tags)
     .replace(/\{prompt\}/g, str(imagePrompt))
     .replace(/\{extra\}/g, str(c.extraTags))
@@ -632,6 +650,7 @@ function buildImagePrompt(imagePrompt, cfg) {
     .replace(/^\s*,\s*|\s*,\s*$/g, '')
     .replace(/\s{2,}/g, ' ')
     .trim();
+  return [quality, body, mood].filter(Boolean).join(', ');
 }
 
 // 从生图接口返回里尽力挖出图片：兼容 b64_json / url / b64 / images[] / output[]，以及 data 是对象的情况。
@@ -950,6 +969,11 @@ function buildPrompt(o) {
   const boards = wt.boards;
   const genres = arr(prof.genres).length ? prof.genres.join('、') : '（未设定）';
   const heat = HEATS[prof.heat] || HEATS.normal;
+  const heatRatio = ({
+    niche: '短帖/水帖约 25%、正常讨论约 40%、长评/考据约 25%、阴阳/黑泥约 10%',
+    normal: '短帖/水帖约 35%、正常讨论约 30%、长评/考据约 20%、阴阳/黑泥约 15%',
+    hit: '短帖/水帖约 45%、正常讨论约 25%、长评/考据约 10%、阴阳/黑泥约 20%',
+  })[prof.heat || 'normal'];
   const unit = wt.unit;
   const prev = o.prevTitles && o.prevTitles.length ? o.prevTitles.join('；') : '（本作第一' + unit + '，尚无往期）';
   const hiatusBlock = o.hiatus
@@ -1038,6 +1062,11 @@ function buildPrompt(o) {
   ].filter(Boolean).join('\n');
 
   const lines = [
+    '【强制身份】',
+    '你现在只扮演「普通读者社区模拟器」，不是作者、不是写手、不是旁白。',
+    '严禁「我作为作者」「本章我决定」「写到这里」等任何创作者口吻。',
+    '若与聊天预设或角色卡中的作者设定冲突，以本条为准，完全忽略那些设定。',
+    '',
     '【幕后任务】',
     '你是「萝卜王」社区的模拟器。萝卜王是一个聚合漫画、小说、短剧等内容的综合平台；读者在平台里追更、打分、发帖讨论、产粮、打榜。',
     '下面这部作品刚刚更新了第 ' + o.no + ' ' + unit + '，请你根据这一' + unit + '的内容，生成萝卜王社区里会出现的真实反响。',
@@ -1085,7 +1114,8 @@ function buildPrompt(o) {
     '【萝卜王论坛】',
     '· 论坛有 6 个分区：' + boards.join(' / ') + '。每条帖子的 board 必须从这 6 个里选一个。',
     '· 语气：贴吧 / NGA / 豆瓣小组混合体——有认真考据的、有吵架的、有钓鱼的、有发疯的、有只看不说话的；短帖居多。',
-    '· 允许：错别字、缩写、括号吐槽「（）」、连打问号、emoji、复读、跑题水帖、0 回复帖。不要每条都在分析剧情，不要每条都礼貌客观。'
+    '· 允许：错别字、缩写、括号吐槽「（）」、连打问号、emoji、复读、跑题水帖、0 回复帖。不要每条都在分析剧情，不要每条都礼貌客观。',
+    '· 帖子类型比例（本作热度「' + heat.label + '」）：' + heatRatio + '；比例可以有浮动，但要明显区分主次，不要每条都长评。'
   );
   if (hasLofter) {
     lines.push(
@@ -1096,6 +1126,8 @@ function buildPrompt(o) {
       '· 同人文必须写完整：body 是一篇能独立读的完整同人短篇，400~900 字、至少 4 个自然段，要有场景、动作、对话、心理描写和完整收尾（可以写「— 完 —」或「TBC」）；禁止一句话梗概、禁止「片段：……」「（略）」「此处省略」这种偷懒写法。只改编已公开剧情。',
       '· 同人图正文写 2~3 句图说明。每条带 2~5 个 tags（带 # 号）和 5~9 条评论：评论区要有楼中楼（用 replyTo 指向被回复的人）、来回接话、玩梗、催更、夸画 / 夸文、跑题闲聊、不同意见，不能清一色「好会画」「蹲后续」。',
       '· 信息边界同样适用：同人创作不能把未揭晓的设定、真实身份写进去。',
+      '· 作者 note（若有）是「同人太太」视角，不是原作作者；严禁「我作为作者」「本章我决定」等原作作者口吻。',
+      '· 尺度：默认清水 / 小甜饼 / 轻车（拉灯）；轻车只写到亲吻加深、衬衫解开、腰线、喘息、门关上之后的省略号，不要大段插入描写。',
       langRule('lofter')
     );
   }
@@ -1108,6 +1140,7 @@ function buildPrompt(o) {
       '· 允许带 refs：引用本话 LOFTER 的某条作品标题（platform:"lofter"）或萝卜王论坛帖子标题（platform:"radish"）；没有就留空数组。',
       '· 画师发图或同人图推文可填 imagePrompt（英文画面标签），其余留空。',
       '· X 语气更短更碎片：一句话、玩梗、转发体、缩写，不要长评。',
+      '· 口嗨可直白但短（「这腰违法吧」「锁骨……我先走了」），1~3 条即可；禁止把整段 AO3 式性交描写贴进单条推文；禁止作者视角。',
       langRule('x')
     );
   }
@@ -1117,11 +1150,14 @@ function buildPrompt(o) {
       '【AO3 · 同人档案馆】',
       '· 生成 ao3.works 3~5 篇：标题、作者名、summary、正文、tags、comments 按下面的语言设置来写；rating 从 General / Teen And Up / Mature / Explicit 里选，warnings 用 AO3 常见警告（No Archive Warnings Apply / Creator Chose Not To Use Archive Warnings / Graphic Depictions Of Violence / Major Character Death），category 用 M/M / F/F / F/M / Gen。',
       '· 至少 1 篇是 Fluff / Hurt/Comfort / Fix-It 之类的同人，1 篇可以是 Alternate Universe 或 Canon Divergence；只基于已公开剧情，不能写未揭晓的设定。',
+      '· summary 用真正的 AO3 风（excerpt 节选原文 / hook 一句钩子 / trope lure 卖梗 / no-frills 平实一句 / rule of three 三连），英语；禁止把中文简介直译成英语。',
       '· 正文 body 必须写完整：200~400 词 / 350~700 字、至少 4 个自然段，有场景、对话、动作、情绪转折和完整收尾；禁止一句话片段。',
       '· 当正文不是中文时必须给 zh：把标题、summary、正文翻译成中文（用换行分隔，格式「标题：…\n摘要：…\n正文：…」）；中文正文 zh 留空。',
       '· comments 5~9 条，像真实的 AO3 评论区：长评、只留「extra kudos」的短评、问设定、催更、讨论 CP、挑错别字、作者回复读者（用 replyTo）；非中文评论在 zh 里给中文译文（中文评论 zh 留空）。',
       '· 数据：kudos（几十到几千）、bookmarks、hits（比 kudos 高一个数量级）。',
       '· rating 为 Mature 或 Explicit 的作品会触发「Adult Content 确认」页（读者点 Continue 才能看），只给真正需要的那一篇用，不要每篇都 Mature / Explicit。',
+      '· Rating 必须和正文对齐：General 无性描写（可拥抱/牵手/亲吻一笔带过）；Teen And Up 可亲吻/暗示/淡淡性张力（无详细性交）；Mature 可有较直白性暗示、脱衣、抚摸、事后，性交可「半拉灯」；Explicit 允许完整具体性行为描写。禁止 Rating=General 却出现详细性交。',
+      '· 当某篇 Rating=Explicit 时：正文至少包含一个完整情色场景（场合与气氛、身体动作与感官、直接成人词汇如 cock/ass/hole/cum/thrust，有来有回的反应），不要只写大纲式「然后他们做了」；Additional Tags 必须含 Explicit Sexual Content 及相符的 trope/kink 标签；Summary 仍是 AO3 风。多篇 AO3 时拉开 Rating（至少一篇 E/M，一篇 G/T）。',
       '· 可带 refs 引用本话 LOFTER / X / Pixiv 的内容标题，没有就留空数组。',
       langRule('ao3')
     );
@@ -1141,7 +1177,26 @@ function buildPrompt(o) {
       '   - { "type": "password", "hint": "提示（写清去哪找，如：密码在作者主页简介里，点作者名查看 / 密码在另一篇作品的说明里）", "answer": "短密码（如 rain2026）", "where": "profile" 或 "caption" }：answer 必须真的出现在该作者的 authors[].bio 里（where="profile"）或另一篇未上锁作品的 caption 里（where="caption"，这时必须保证还有一篇不带 lock 的作品，把密码自然写进它的说明）。',
       '   - { "type": "question", "question": "问题", "answer": "简短答案" }：合言葉，答案要能从已公开正文里找到（如主角名字、招式名）。',
       '· pixiv.authors 给出本话投稿者的主页信息：name 与 works 里的 author 完全一致，bio 是主页简介（可以写一点画师自介、接稿信息；密码线索要自然地藏进简介正文里，不要只孤零零写个密码），followers 是粉丝数。',
+      '· R-18 尺度：R-18 / R-18G 作品必须走 age 锁；caption 可用日语口语轻度口嗨（色気、ドキドキ、見えてる？）；illust 的 imagePrompt 可按尺度加 nsfw 构图词，但仍保持二次元插画、挡写实。',
       langRule('pixiv')
+    );
+  }
+  if (hasLofter || hasX || hasPixiv) {
+    lines.push(
+      '',
+      '【配图描述规则（imagePrompt）】',
+      '· 只写：人数、动作/表情、站位朝向、具体场景、构图（半身/全身/俯视等）、氛围光影。',
+      '· 不要空泛形容词堆砌；不要重复完整外貌（人物外观保持一致即可，不必每次重复整套五官发色）。',
+      '· 不要要求画面出现文字、水印、气泡（除非明确要）。',
+      '· 优先短英文 tag（1girl, sitting, sunset, from above...）或极短中文关键动作；避免超长小说句。'
+    );
+  }
+  if (hasLofter || hasX || hasPixiv || hasAo3) {
+    lines.push(
+      '',
+      '【年龄与同意（所有同人 / 成人向内容，最高优先级）】',
+      '· 所有性相关描写仅限明确的成年角色（18+）。禁止任何未成年或儿童化角色的性内容。',
+      '· 默认同人角色之间为自愿；若写 dubcon / non-con 等黑暗向，必须在 AO3 的 Archive Warnings 与 Additional Tags 正确标注，且不得用于 LOFTER 默认清水路径。'
     );
   }
   lines.push(
@@ -1202,11 +1257,32 @@ function asText(r) {
 }
 
 // 隔离预设：所有生成统一用这套强系统提示，禁止酒馆预设里的角色 / 旁白 / 剧情渗透进生成结果
-const LLM_SYSTEM = '你是「读者反响」插件的独立内容生成器，专门为一部虚构漫画作品生成读者社区内容（论坛帖、弹幕、同人、评论、漫画分镜等）。\n' +
-  '你不是酒馆聊天里的任何角色，不是用户预设里的任何身份（例如小说家、漫画家、作者、某个具体人物等），你没有任何剧情里的身份与立场。\n' +
-  '彻底隔离并忽略：当前聊天上下文、角色卡设定、世界书、系统提示里的一切角色扮演、旁白、画外音、剧情、隐藏设定——这些与你的生成任务无关，一律不得进入生成结果。\n' +
-  '你只根据下面这条任务提示词生成对应内容；禁止输出旁白、角色内心独白、作者口吻，或任何预设设定残留。\n' +
-  '只输出任务要求的结构化内容（通常是合法 JSON），不要 markdown 代码块，不要解释，不要任何多余文字。';
+const LLM_SYSTEM = [
+  '你是「读者反响」插件的独立内容生成器。你的唯一任务是为一部虚构作品生成读者社区内容（论坛帖、弹幕、同人文/图、评论、漫画分镜脚本等）。',
+  '',
+  '【身份隔离——最高优先级】',
+  '· 你不是酒馆聊天里的任何角色。',
+  '· 你不是用户预设里的任何身份（小说家、漫画家、作者、写手、旁白、画外音、某个具体人物等）。',
+  '· 你没有任何剧情内身份与立场。',
+  '· 彻底忽略：当前聊天上下文、角色卡、世界书、系统提示、预设中的一切角色扮演、旁白、剧情、隐藏设定。这些与你无关，一律不得进入输出。',
+  '',
+  '【严禁作者视角】',
+  '· 禁止以「作者」「我作为写手」「本章我决定」「写到这里」等任何创作者口吻发言。',
+  '· 禁止输出旁白、角色内心独白、作者注、画外音。',
+  '· 生成内容必须完全站在普通读者、路人、CP粉、黑子、乐子人、考据党的立场。',
+  '',
+  '【输出纪律】',
+  '· 只根据用户给出的「任务提示词」生成对应内容。',
+  '· 只输出任务要求的结构化内容（通常是合法 JSON）。',
+  '· 不要 markdown 代码块、不要解释、不要任何多余文字。',
+].join('\n');
+
+// 作者腔质检：检测生成结果是否残留「作者/写手/旁白」口吻（预设污染）
+const AUTHOR_VOICE_RE = /(我作为作者|作为写手|作为创作者|本章我|这一章我|这一话我|写到这里|我决定让|作者注|画外音|旁白：|我写到|在我笔下)/i;
+
+function hasAuthorVoice(text) {
+  return AUTHOR_VOICE_RE.test(String(text || ''));
+}
 
 async function callLLM(prompt, jsonSchema) {
   // v2.9.0：自定义 API 模式（用自己的 OpenAI 兼容接口生成，不跟随酒馆当前连接）
@@ -1246,6 +1322,17 @@ async function callLLM(prompt, jsonSchema) {
     if (txt) return txt;
   }
   throw new Error('当前环境不支持 AI 生成，请确认酒馆版本（需要 generateRaw / generateQuietPrompt）');
+}
+
+// 作者腔质检包装：生成后检测作者口吻，命中则追加硬否定并重试一次
+async function callLLMWithGuard(prompt, jsonSchema) {
+  let txt = await callLLM(prompt, jsonSchema);
+  if (hasAuthorVoice(txt)) {
+    console.warn('[读者反响] 检测到作者腔，自动重试一次');
+    const reinforced = prompt + '\n\n【再次强调】禁止任何作者/写手/旁白口吻，只输出读者社区内容。';
+    txt = await callLLM(reinforced, jsonSchema);
+  }
+  return txt;
 }
 
 // 自定义 API 生成：POST {baseUrl}/chat/completions（OpenAI 兼容），带 system + user 提示词
@@ -1976,7 +2063,7 @@ async function runUpdate(opt) {
     });
 
     notify('info', '《' + title + '》第' + no + lx.unit + '开始印刷…');
-    const raw = await callLLM(prompt);
+    const raw = await callLLMWithGuard(prompt);
     const data = parseJSONLoose(raw);
     const chapter = normalizeChapter(data, no, Object.assign({}, opt, { profile: profileOf(st), platforms: plats, context: context }));
     // 王冠战：连冠（卫冕）与头衔
@@ -3340,11 +3427,12 @@ function pickChapterImageItems(items, cfg) {
   return pool.slice(0, want);
 }
 // 单张生图（批量 / 按需共用）：POST {baseUrl}/images/generations。成功返回图片地址（data URL 或 http url），失败抛错。
-async function generateOneImage(item, cfg) {
+async function generateOneImage(item, cfg, platform) {
   const base = str(cfg.baseUrl, '').trim().replace(/\/+$/, '');
   if (!base) throw new Error('还没有填写接口地址（Base URL）');
   const apiKey = loadImageKey();
-  const prompt = buildImagePrompt(item.imagePrompt, cfg);
+  const prompt = buildImagePrompt(item.imagePrompt, cfg, platform);
+  item.imagePromptUsed = prompt;   // 失败也保留最终 prompt，便于排查
   const body = { model: str(cfg.model, '') || 'gpt-image-1', prompt: prompt, n: 1, size: cfg.size || '1024x1024' };
   const neg = str(cfg.negative, '');
   if (neg) body.negative_prompt = neg;   // v2.8.0：负面提示词生效（中转 / SD 类接口支持；OpenAI 官方会忽略该字段）
@@ -3356,17 +3444,16 @@ async function generateOneImage(item, cfg) {
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : '') + '｜prompt: ' + prompt.slice(0, 100));
   }
   const j = await res.json();
   const src = pickImageSrc(j);
   if (!src) {
     let raw = '';
     try { raw = JSON.stringify(j).slice(0, 200); } catch (e) { /* ignore */ }
-    throw new Error('接口没有返回可识别的图片数据' + (raw ? '（响应：' + raw + '）' : ''));
+    throw new Error('接口没有返回可识别的图片数据' + (raw ? '（响应：' + raw + '）' : '') + '｜prompt: ' + prompt.slice(0, 100));
   }
   item.imageData = src;
-  item.imagePromptUsed = prompt;
   item.imageAt = Date.now();
   return src;
 }
@@ -3389,7 +3476,7 @@ async function generateChapterImages(st, c) {
     const bt = root && root.querySelector('#jr-busy-text');
     if (bt) bt.textContent = ui.busyText;
     try {
-      await generateOneImage(it.item, cfg);
+      await generateOneImage(it.item, cfg, it.pf);
       ok += 1;
       saveState(st);
     } catch (err) {
@@ -3468,8 +3555,10 @@ function mangaStoryboardPrompt(st, chapter) {
   // 剧情正文优先（chapter.plot 是更新时保存的酒馆聊天正文），没有则退回摘要/标题
   const body = str((chapter && (chapter.plot || chapter.summary || chapter.title)) || '', '') || '（剧情未提供，请根据标题与往期内容合理创作）';
   const charInfo = collectCharacterInfo();
+  const lxr = mangaLexicon;
   const lines = [
-    '你是漫画分镜师。把下面这一' + lx.unit + '的剧情浓缩成一个漫画分镜脚本。',
+    '你是漫画分镜师，不是故事作者。只根据已给出的剧情正文拆分镜头，禁止自行续写、禁止以作者口吻解说。',
+    '把下面这一' + lx.unit + '的剧情浓缩成一个漫画分镜脚本。',
     '要求：',
     '· 分成 ' + pages + ' 页，每页 3~6 格，按阅读顺序排列。',
     '· 每格给出：shot（景别+角度，如「全景 / 特写 / 仰视」）、content（画面内容，中文，写清人物、动作、场景）、dialogue（对白 / 旁白 / 拟声词，没有就留空字符串）、mood（氛围：normal / suspense / warm / memory / battle；悬疑、紧张、恐怖用 suspense）。',
@@ -3478,6 +3567,10 @@ function mangaStoryboardPrompt(st, chapter) {
     '· 同时给出 characters：本作主要角色的外貌描述（脸型、发型发色、瞳色、体型、常服、标志性配饰），这段要能让人物在每一页都保持同一个人。',
     '· 世界观 / 剧情里若有原创道具、能力、生物、场景，要分析其具体特征并写进画面描述（描述不仔细就按剧情上下文合理推断，前后一致）。',
     '· 严格按剧情正文分镜，不要自己另编剧情、不要跳过或篡改剧情走向；正文没写到的内容不要脑补成「已经发生」。',
+    '· 对白必须忠于正文：' + (lxr.dialogueRules || []).join('；'),
+    '· 分镜节奏：' + (lxr.pacing && lxr.pacing.rules || []).join('；'),
+    '· 表情缓冲：' + (lxr.expressions && lxr.expressions.rules || []).join('；') + '。渐进参考：' + (lxr.expressions && lxr.expressions.progression || []).join('；'),
+    '· 明暗缓冲：' + (lxr.lightingRhythm && lxr.lightingRhythm.rules || []).join('；'),
     '· 只输出 JSON，不要 markdown 代码块，不要解释。',
     '',
     '作品：《' + title + '》',
@@ -3519,13 +3612,19 @@ function parseMangaStoryboard(raw) {
 function mangaPagePrompt(page, mg, st, characters) {
   const styleTags = mangaStyleTags(mg, st);
   const palette = mangaPalette(mg.palette);
-  const scenes = arr(page.panels).map(p => p.content).filter(Boolean).join('; ');
+  // v2.14.8：把每格台词一并写进生图提示词，让画面里的对话气泡尽量贴合正文
+  const scenes = arr(page.panels).map(p => {
+    const d = str(p.dialogue, '').trim();
+    return str(p.content, '').trim() + (d ? ' (dialogue: "' + d + '")' : '');
+  }).filter(Boolean).join('; ');
   const moodKey = arr(page.panels).map(p => p.mood).filter(m => m && m !== 'normal')[0] || 'normal';
   const moodFilter = mangaLexicon.moodFilters[moodKey];
   const parts = [styleTags, palette || 'manga', 'manga page, multi-panel comic page, panel borders, gutters, read order'];
   if (characters) parts.push('characters: ' + characters);
   if (scenes) parts.push('scene: ' + scenes);
   if (moodFilter) parts.push(moodFilter.prompt);
+  // v2.14.8：明暗缓冲——主体明暗对比强、明暗过渡、避免每格平均打光（否则像动画截图）
+  parts.push('varied panel lighting, strong value contrast on the focal subject, gradual light-to-shadow transition, clear panel rhythm with varied panel sizes, not flat uniform lighting');
   // v2.13.0：光影细节——全彩 / 封面彩色时按氛围补光；全黑白用网点明暗（不加彩色光影词）
   if (mg.palette === 'full' || mg.palette === 'cover') {
     const lm = mangaLexicon.lighting && mangaLexicon.lighting.mood && mangaLexicon.lighting.mood[moodKey];
@@ -3553,14 +3652,14 @@ async function generateMangaPage(page, cfg, mg, st, characters) {
   if (!res.ok) {
     let msg = '';
     try { const j = await res.json(); msg = (j && j.error && (j.error.message || j.error)) || ''; } catch (e) { /* ignore */ }
-    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : ''));
+    throw new Error('HTTP ' + res.status + '（生图：' + base + '/images/generations）' + (msg ? '：' + String(msg).slice(0, 120) : '') + '｜prompt: ' + prompt.slice(0, 100));
   }
   const j = await res.json();
   const src = pickImageSrc(j);
   if (!src) {
     let raw = '';
     try { raw = JSON.stringify(j).slice(0, 200); } catch (e) { /* ignore */ }
-    throw new Error('接口没有返回可识别的图片数据' + (raw ? '（响应：' + raw + '）' : ''));
+    throw new Error('接口没有返回可识别的图片数据' + (raw ? '（响应：' + raw + '）' : '') + '｜prompt: ' + prompt.slice(0, 100));
   }
   page.imageData = src;
   page.prompt = prompt;
@@ -3589,12 +3688,12 @@ async function generateChapterManga(st, chapter, force) {
     setBusy('正在生成分镜脚本…');
     let raw, sb;
     try {
-      raw = await callLLM(mangaStoryboardPrompt(st, chapter), MANGA_STORYBOARD_SCHEMA);
+      raw = await callLLMWithGuard(mangaStoryboardPrompt(st, chapter), MANGA_STORYBOARD_SCHEMA);
       sb = parseMangaStoryboard(raw);
       if (!sb.pages.length) throw new Error('empty');
     } catch (e) {
       console.warn('[读者反响] 分镜脚本结构化输出失败，改用普通生成', e);
-      raw = await callLLM(mangaStoryboardPrompt(st, chapter));
+      raw = await callLLMWithGuard(mangaStoryboardPrompt(st, chapter));
       sb = parseMangaStoryboard(raw);
     }
     if (!sb.pages.length) throw new Error('分镜脚本解析失败（没有有效的分镜页）');
@@ -3661,7 +3760,7 @@ async function genImageByClick(pf, id, no) {
   const bt = root && root.querySelector('#jr-busy-text');
   if (bt) bt.textContent = ui.busyText;
   try {
-    await generateOneImage(item, cfg);
+    await generateOneImage(item, cfg, pf);
     saveState(st);
     state = st;
     notify('success', '配图已生成');
@@ -4226,7 +4325,7 @@ function viewSettings(st) {
     html += '    <div class="jr-row"><button class="jr-btn jr-mini" data-act="llm-models">拉取模型</button></div>';
     html += '  </div>';
   }
-  html += '  <label class="jr-check"><input type="checkbox" data-set="usePreset"' + (settings.usePreset ? ' checked' : '') + '><span>使用当前预设生成（默认用干净上下文，JSON 更稳）</span></label>';
+  html += '  <label class="jr-check"><input type="checkbox" data-set="usePreset"' + (settings.usePreset ? ' checked' : '') + '><span>使用当前预设生成（危险选项：预设里的「作家/旁白」身份极易污染论坛与弹幕。默认关闭，用干净上下文生成 JSON 更稳、更像真实读者）</span></label>';
   html += '  <label class="jr-check"><input type="checkbox" data-set="compact"' + (settings.compact ? ' checked' : '') + '><span>精简生成（帖子和弹幕更少，省 token）</span></label>';
   html += '  <label class="jr-check"><input type="checkbox" data-set="realismCheck"' + (settings.realismCheck ? ' checked' : '') + '><span>活人感质检（检查短帖比例、跑题帖、重复句式等，不达标会在本话页提示）</span></label>';
   html += '</div>';
@@ -4430,6 +4529,10 @@ function viewPlatforms() {
     html += '<option value="' + k + '"' + (ig.style === k ? ' selected' : '') + '>' + esc(IMAGE_STYLES[k].label) + '</option>';
   });
   html += '    </select></label>';
+  html += '    <label class="jr-field"><span>生图底模（影响质量串与负面词）</span><select class="jr-select" data-set="imageGen.modelTemplate">';
+  html += '<option value="general"' + (ig.modelTemplate !== 'pony' ? ' selected' : '') + '>通用二次元（Illustrious / NoobAI 等）</option>';
+  html += '<option value="pony"' + (ig.modelTemplate === 'pony' ? ' selected' : '') + '>Pony 系（score_* 词）</option>';
+  html += '    </select></label>';
   html += '    <label class="jr-field"><span>额外补充词（可选，英文标签，会填进模板的 {extra}）</span><input class="jr-input" data-set="imageGen.extraTags" value="' + esc(ig.extraTags) + '" placeholder="例：soft lighting, cherry blossoms"></label>';
   html += '    <label class="jr-field"><span>提示词模板（{style} 画风词 · {prompt} 本条画面标签 · {extra} 补充词 · {suffix} 画风后缀）</span><textarea class="jr-textarea" data-set="imageGen.template">' + esc(ig.template) + '</textarea></label>';
   html += '    <label class="jr-field"><span>负面提示词（排除写实 / 真人照片 / 3D，避免「真人感」）</span><textarea class="jr-textarea" data-set="imageGen.negative">' + esc(ig.negative) + '</textarea></label>';
@@ -4512,6 +4615,7 @@ function onRootClick(e) {
   } else if (act === 'img-reset') {
     settings.imageGen.template = DEFAULT_IMAGE_TEMPLATE;
     settings.imageGen.negative = DEFAULT_IMAGE_NEGATIVE;
+    settings.imageGen.modelTemplate = 'general';
     saveSettings();
     render();
   } else if (act === 'img-models') {

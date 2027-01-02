@@ -365,6 +365,35 @@ export const LEXICON = {
     e('应援', '为喜欢的角色 / 偶像打气、组织支持活动', '「应援色都定好了」', 'safe', ['radish', 'x']),
     e('打 call', '应援 / 打气，源自日系应援', '「给主角打 call」', 'safe', ['radish', 'x']),
     e('锁死', '认定某对 CP 固定配对、不许拆逆', '「这对锁死了」', 'safe', ['radish', 'lofter', 'x']),
+    e('辱追', '一边辱骂一边继续追更 / 关注（矛盾型粉）', '「辱追党，边骂边看」', 'edgy', ['radish', 'x']),
+    e('披皮黑', '固定黑某一家、却伪装成其粉丝', '「披皮黑就别装了」', 'edgy', ['radish', 'x']),
+    e('拉瓜', '强行把某个角色拉进 CP 配对', '「别乱拉瓜了」', 'edgy', ['radish', 'lofter', 'x']),
+  ],
+
+  // ---------- 同人创作 / 绘圈黑话 ----------
+  fandom: [
+    e('太太', '对同人画手 / 写手的尊称', '「太太产粮了！」', 'safe', ['lofter', 'x', 'radish']),
+    e('产粮', '创作同人文 / 图', '「太太深夜产粮」', 'safe', ['lofter', 'x', 'radish']),
+    e('粮', '同人作品（文 / 图）', '「有粮了，快去看」', 'safe', ['lofter', 'radish']),
+    e('磕 / kswl', '「嗑死我了」，嗑 CP 嗑到上头', '「kswl 这对锁死」', 'safe', ['lofter', 'radish', 'x']),
+    e('OOC', 'Out Of Character，角色性格走样', '「轻微 OOC 预警」', 'safe', ['lofter', 'ao3', 'radish']),
+    e('私设', '同人作者自己的二设', '「私设如山，注意避雷」', 'safe', ['lofter', 'radish']),
+    e('原作向', '贴合原作设定的同人', '「原作向，放心食用」', 'safe', ['lofter', 'ao3']),
+    e('HE / BE', '好结局 / 坏结局', '「预警：BE，慎入」', 'safe', ['lofter', 'radish', 'x']),
+    e('清水', '无性描写的同人', '「清水小甜饼」', 'safe', ['lofter', 'ao3']),
+    e('开车 / 肉', '有性描写的同人', '「这篇开车预警」', 'edgy', ['lofter', 'x', 'radish']),
+    e('拉灯', '性描写到关键处省略（灯一黑就第二天）', '「拉灯文学」', 'edgy', ['lofter', 'radish']),
+    e('腿肉', '自己产的同人粮（自产自销）', '「自割腿肉」', 'safe', ['lofter', 'radish']),
+    e('PWP', 'Plot? What Plot? 纯车无剧情', '「PWP 文」', 'edgy', ['ao3', 'lofter']),
+    e('Slow burn', '慢热、感情线极慢推进', '「slow burn 我磕死」', 'safe', ['ao3', 'lofter']),
+    e('Hurt/Comfort', '虐后治愈', '「Hurt/Comfort 预警」', 'safe', ['ao3', 'lofter']),
+    e('Dead dove', '「死鸽子」：警告标签即内容，别点进来又说没预警', '「Dead Dove: Do Not Eat」', 'edgy', ['ao3']),
+    e('摸鱼', '不认真画 / 随手涂的图', '「上课摸鱼画了一张」', 'safe', ['lofter', 'pixiv', 'radish']),
+    e('线稿 / 上色', '只勾线 / 已上色的图', '「先放线稿，上色后发」', 'safe', ['lofter', 'pixiv']),
+    e('无料', '无偿 / 免费的同人周边或图', '「无料发放中」', 'safe', ['lofter', 'pixiv', 'radish']),
+    e('谷子', 'goods，周边商品', '「新谷子开箱」', 'safe', ['radish', 'lofter', 'x']),
+    e('色气', '有性张力但不出格', '「这张图色气拉满」', 'edgy', ['pixiv', 'lofter', 'x']),
+    e('口嗨', '嘴上说说，不真做 / 不真画', '「口嗨画饼」', 'safe', ['radish', 'x', 'lofter']),
   ],
 
   // ---------- 谐音梗 ----------
@@ -546,6 +575,7 @@ export function promptLexicon(platformId, opts) {
   add(LEXICON.netSlang);
   add(LEXICON.forumCulture);
   add(LEXICON.fanCircle);
+  add(LEXICON.fandom);
   add(LEXICON.homophones);
   add(LEXICON.abstract);
   if (LEXICON.trollLogic) {
@@ -575,8 +605,8 @@ export function promptLexicon(platformId, opts) {
 }
 
 export function lexiconStats() {
-  const out = { netSlang: 0, forumCulture: 0, fanCircle: 0, homophones: 0, abstract: 0, trollPhrases: 0, avoid: LEXICON.avoid.length };
-  ['netSlang', 'forumCulture', 'fanCircle', 'homophones', 'abstract'].forEach(k => {
+  const out = { netSlang: 0, forumCulture: 0, fanCircle: 0, fandom: 0, homophones: 0, abstract: 0, trollPhrases: 0, avoid: LEXICON.avoid.length };
+  ['netSlang', 'forumCulture', 'fanCircle', 'fandom', 'homophones', 'abstract'].forEach(k => {
     out[k] = LEXICON[k].length;
   });
   out.trollPhrases = (LEXICON.trollLogic.phrases || []).length;
