@@ -67,6 +67,7 @@ import {
 } from './modules/runtime.js';
 import { callLLMWithGuard, parseJSONLoose } from './modules/llm.js';
 import { buildImagePrompt, pickImageSrc, generateOneImage } from './modules/image.js';
+import { MANGA_STORYBOARD_SCHEMA } from './modules/prompts.js';
 
 // ============================================================
 // 状态（聊天元数据 chatMetadata）
@@ -2684,41 +2685,6 @@ function mangaStyleTags(mg, st) {
   const d = mangaLexicon.artStyles[key];
   return d ? d.prompt : 'manga style';
 }
-
-// 分镜脚本的结构化输出 schema：让文本 AI 稳定返回合法 JSON（不支持结构化输出的模型会回退到普通生成）
-const MANGA_STORYBOARD_SCHEMA = {
-  name: 'MangaStoryboard',
-  description: '漫画分镜脚本：人物定妆 + 分页分格',
-  schema: {
-    type: 'object',
-    properties: {
-      characters: { type: 'string', description: '主要角色外貌描述（脸型、发型发色、瞳色、体型、常服、配饰）' },
-      pages: {
-        type: 'array',
-        items: {
-          type: 'object',
-          properties: {
-            panels: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  shot: { type: 'string', description: '景别 + 角度，如「全景 / 特写 / 仰视」' },
-                  content: { type: 'string', description: '画面内容（中文，写清人物、动作、场景、站位朝向）' },
-                  dialogue: { type: 'string', description: '对白 / 旁白 / 拟声词，没有留空字符串' },
-                  mood: { type: 'string', enum: ['normal', 'suspense', 'warm', 'memory', 'battle'], description: '氛围' },
-                },
-                required: ['shot', 'content', 'dialogue', 'mood'],
-              },
-            },
-          },
-          required: ['panels'],
-        },
-      },
-    },
-    required: ['characters', 'pages'],
-  },
-};
 
 // 生成分镜脚本的提示词（文本 AI）
 function mangaStoryboardPrompt(st, chapter) {
