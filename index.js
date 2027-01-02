@@ -56,7 +56,7 @@ import {
   BOARDS, BOARD_COLORS, TONES, AVATARS, PACES, UPDATE_RE, AI_PHRASES, FEW_SHOT_EXAMPLES, BUSY_TEXTS,
   WORK_TYPES, HEATS, BOARD_COLOR_RULES, PLATFORMS,
   IMAGE_STYLES, DEFAULT_IMAGE_TEMPLATE, DEFAULT_IMAGE_NEGATIVE, IMAGE_QUALITY, PLATFORM_IMAGE_MOOD, IMAGE_KEY_LS, LLM_KEY_LS,
-  GENERATION_LEVELS, MANGA_STYLES, MANGA_PALETTES, MANGA_TIMINGS, DEFAULT_SETTINGS, PLATFORM_LANGS, AUTHOR_VOICE_RE,
+  GENERATION_LEVELS, MANGA_STYLES, MANGA_PALETTES, MANGA_TIMINGS, DEFAULT_SETTINGS, PLATFORM_LANGS,
   boardColor, normPlatformLang, normImageGenCount,
   str, num, arr, clamp, randInt, esc, plain, fmtNum, fmtLikes, hashStr, avatarOf, avatarColor, levelOf, escBr,
 } from './modules/constants.js';
@@ -65,7 +65,7 @@ import {
   loadImageKey, saveImageKey, loadLlmKey, saveLlmKey,
   settings, reloadSettings, saveSettings, setByPath, getByPath,
 } from './modules/runtime.js';
-import { asText, LLM_SYSTEM, hasAuthorVoice, callLLM, callLLMWithGuard, callCustomLLM, parseJSONLoose } from './modules/llm.js';
+import { callLLMWithGuard, parseJSONLoose } from './modules/llm.js';
 import { buildImagePrompt, pickImageSrc, generateOneImage } from './modules/image.js';
 
 // ============================================================
